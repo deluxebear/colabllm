@@ -28,7 +28,7 @@ SERVICES_DIR = PKG_ROOT / "services"
 KAGGLE_SERVICES_DIR = PKG_ROOT / "kaggle_services"
 
 _CATEGORIES: dict[str, set[str]] = {
-    "llm": {"qwen-flash", "deepseek-coder", "deepseek-qwen-9b", "ollama"},
+    "llm": {"qwen-flash", "deepseek-coder", "deepseek-qwen-9b", "ollama", "nemotron-embed", "nemotron-rerank", "nemotron-lightning"},
     "image": {"minimax-h3-image", "flux-klein", "qwen-image"},
     "audio": {"qwen3-tts", "indextts", "drama3", "tangoflux", "nemotron-transcribe"},
     "video": {"comfyui", "openjutsu", "longcat-video", "longcat-avatar", "unsloth-studio"},
@@ -56,7 +56,7 @@ WEB_UI_SERVICES = {
     "kaggle-web-probe",
     *LLAMA_SERVER_SERVICES,
 }
-CHAT_SERVICES = {*LLAMA_SERVER_SERVICES, "ollama"}
+CHAT_SERVICES = {*LLAMA_SERVER_SERVICES, "ollama", "nemotron-lightning"}
 
 STANDARD_UP_DESTS = {
     "help",

@@ -2262,6 +2262,1219 @@ ct_watchdog(lambda: http_json(LOCAL_BASE + "/health", API_TOKEN, timeout=10)[0] 
 '''
 
 # ---------------------------------------------------------------------------
+# Nemotron-3-Embed-1B-BF16 (L4 GPU / vLLM 0.25.0 OpenAI /v1/embeddings + Cohere /v2/embed)
+# ---------------------------------------------------------------------------
+
+NEMOTRON_EMBED_CFG = dict(
+    name="nemotron-embed",
+    service_port=8000,
+    auth="builtin",
+    public_port=8000,
+    health_path="/health",
+    ready_timeout=2400,
+)
+
+NEMOTRON_EMBED_SETUP = r'''# @title 1. Setup -- parallel vLLM 0.25.0 env & local SSD Nemotron-3-Embed-1B-BF16 download
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+MODEL_REPO = os.environ.get("CT_NEMOTRON_EMBED_MODEL", "nvidia/Nemotron-3-Embed-1B-BF16").strip() or "nvidia/Nemotron-3-Embed-1B-BF16"
+MODEL_ALIAS = os.environ.get("CT_NEMOTRON_EMBED_ALIAS", "nemotron-embed").strip() or "nemotron-embed"
+DTYPE = os.environ.get("CT_NEMOTRON_EMBED_DTYPE", "bfloat16").strip().lower() or "bfloat16"
+QUANTIZATION = os.environ.get("CT_NEMOTRON_EMBED_QUANTIZATION", "none").strip().lower() or "none"
+MAX_MODEL_LEN = int(os.environ.get("CT_NEMOTRON_EMBED_MAX_MODEL_LEN") or "32768")
+MAX_NUM_BATCHED_TOKENS = max(
+    int(os.environ.get("CT_NEMOTRON_EMBED_MAX_BATCHED_TOKENS") or str(MAX_MODEL_LEN)),
+    MAX_MODEL_LEN,
+)
+GPU_MEM_UTIL = float(os.environ.get("CT_NEMOTRON_EMBED_GPU_MEM") or "0.85")
+if not 0.2 <= GPU_MEM_UTIL <= 0.95:
+    raise RuntimeError(f"CT_NEMOTRON_EMBED_GPU_MEM must be within 0.2-0.95, got {GPU_MEM_UTIL}")
+if DTYPE not in ("bfloat16", "float16"):
+    raise RuntimeError(f"Unsupported CT_NEMOTRON_EMBED_DTYPE={DTYPE!r}; expected 'bfloat16' or 'float16'")
+if QUANTIZATION not in ("none", "fp8"):
+    raise RuntimeError(f"Unsupported CT_NEMOTRON_EMBED_QUANTIZATION={QUANTIZATION!r}; expected 'none' or 'fp8'")
+
+NE_WORK = Path("/content/nemotron-embed")
+VENV_DIR = NE_WORK / "venv"
+MODEL_DIR = NE_WORK / "model" / MODEL_REPO.split("/")[-1]
+CACHE_DIRS = {
+    name: NE_WORK / name
+    for name in ("vllm-cache", "triton-cache", "flashinfer-cache", "inductor-cache")
+}
+for _d in (NE_WORK, MODEL_DIR.parent, *CACHE_DIRS.values()):
+    _d.mkdir(parents=True, exist_ok=True)
+
+def nelog(msg):
+    print(time.strftime("[%F %T] [nemotron-embed] ") + msg, flush=True)
+
+_gpu_line = ct_gpu_stat("name,memory.total,compute_cap").splitlines()[0]
+if _gpu_line == "cpu/no-gpu":
+    raise RuntimeError("Nemotron-3-Embed requires an NVIDIA GPU (L4 / A100 / H100 / G4); got a CPU runtime")
+_gpu_name, _gpu_mem, _gpu_cc = (x.strip() for x in _gpu_line.split(","))
+GPU_TOTAL_GIB = float(_gpu_mem.split()[0]) / 1024.0
+_cc_val = float(_gpu_cc)
+if QUANTIZATION == "fp8" and _cc_val < 8.9:
+    raise RuntimeError(f"FP8 quantization requires Ada/Hopper/Blackwell (sm>=8.9); {_gpu_name} is sm{_gpu_cc}")
+if DTYPE == "bfloat16" and _cc_val < 8.0:
+    raise RuntimeError(f"BF16 requires Ampere or newer (sm>=8.0); {_gpu_name} is sm{_gpu_cc}")
+if DTYPE == "float16" and _cc_val < 7.5:
+    raise RuntimeError(f"FP16 requires Turing or newer (sm>=7.5); {_gpu_name} is sm{_gpu_cc}")
+
+MAX_NUM_SEQS = int(os.environ.get("CT_NEMOTRON_EMBED_MAX_NUM_SEQS") or ("64" if GPU_TOTAL_GIB < 32 else "128"))
+nelog(
+    f"GPU {_gpu_name} {GPU_TOTAL_GIB:.1f} GiB sm{_gpu_cc} | model={MODEL_REPO} alias={MODEL_ALIAS} "
+    f"dtype={DTYPE} quant={QUANTIZATION} max_len={MAX_MODEL_LEN} max_batched={MAX_NUM_BATCHED_TOKENS} "
+    f"max_seqs={MAX_NUM_SEQS} util={GPU_MEM_UTIL}"
+)
+
+(NE_WORK / "colab_cache.py").write_text(__NEMOTRON_EMBED_CACHE_SOURCE__, encoding="utf-8")
+sys.path.insert(0, str(NE_WORK))
+from colab_cache import restore_cache, save_cache
+
+CACHE_KEY = f"nemotron-embed-vllm0.25.0-py312-{QUANTIZATION}-{DTYPE}-sm" + _gpu_cc.replace(".", "")
+CACHE_ARCHIVES = Path(DATA_DIR) / "cache-archives"
+CACHE_ENV = {
+    "VLLM_CACHE_ROOT": str(CACHE_DIRS["vllm-cache"]),
+    "TRITON_CACHE_DIR": str(CACHE_DIRS["triton-cache"]),
+    "FLASHINFER_WORKSPACE_BASE": str(CACHE_DIRS["flashinfer-cache"]),
+    "TORCHINDUCTOR_CACHE_DIR": str(CACHE_DIRS["inductor-cache"]),
+}
+for _local_c in CACHE_DIRS.values():
+    try:
+        restore_cache(_local_c, Path(DATA_DIR) / _local_c.name, CACHE_ARCHIVES, CACHE_KEY, nelog)
+    except (OSError, ValueError) as err:
+        nelog(f"Cache restore warning ({_local_c.name}): {err}; continuing")
+
+if not shutil.which("uv"):
+    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-U", "uv"], check=True)
+UV = shutil.which("uv") or "uv"
+
+def run_logged(cmd, log_path, env=None, cwd=None):
+    with open(log_path, "a", encoding="utf-8") as f:
+        f.write(f"\n$ {' '.join(str(x) for x in cmd)}\n")
+        f.flush()
+        res = subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT, env=env, cwd=cwd, text=True)
+    if res.returncode != 0:
+        tail = "".join(open(log_path, errors="replace").readlines()[-45:])
+        raise RuntimeError(f"Command failed ({res.returncode}): {' '.join(str(x) for x in cmd[:5])}\n{tail}")
+
+def prepare_env():
+    env_log = NE_WORK / "env-setup.log"
+    marker = VENV_DIR / ".ct_nemotron_embed_ready"
+    signature = "vllm==0.25.0 py312\n"
+    py_bin = VENV_DIR / "bin" / "python"
+    vllm_bin = VENV_DIR / "bin" / "vllm"
+    if marker.is_file() and marker.read_text() == signature and py_bin.is_file() and vllm_bin.is_file():
+        if subprocess.run([str(py_bin), "-c", "import vllm, starlette"], capture_output=True, timeout=300).returncode == 0:
+            nelog("Reusing existing vLLM 0.25.0 virtualenv")
+            return VENV_DIR
+    nelog(f"Installing vllm==0.25.0 (py3.12; log: {env_log})...")
+    run_logged([UV, "venv", "--python", "3.12", "--seed", "--clear", str(VENV_DIR)], env_log)
+    run_logged([UV, "pip", "install", "--python", str(py_bin), "vllm==0.25.0"], env_log)
+    marker.write_text(signature, encoding="utf-8")
+    nelog("vLLM 0.25.0 virtualenv ready")
+    return VENV_DIR
+
+REQUIRED_MODEL_FILES = (
+    "config.json",
+    "tokenizer.json",
+    "modules.json",
+    "config_sentence_transformers.json",
+    "1_Pooling/config.json",
+)
+
+def _model_complete():
+    if not MODEL_DIR.is_dir():
+        return False
+    for rel in REQUIRED_MODEL_FILES:
+        p = MODEL_DIR / rel
+        if not p.is_file() or p.stat().st_size == 0:
+            return False
+    weights = sorted(MODEL_DIR.glob("*.safetensors"))
+    if not weights:
+        return False
+    total_w = 0
+    for wp in weights:
+        with wp.open("rb") as handle:
+            if handle.read(64).startswith(b"version https://git-lfs"):
+                return False
+        total_w += wp.stat().st_size
+    return total_w > 100_000_000
+
+def _cleanup_hf_temp():
+    for p in ("/root/.cache/huggingface/xet", "/root/.cache/huggingface/hub", str(MODEL_DIR / ".cache")):
+        shutil.rmtree(p, ignore_errors=True)
+
+def prepare_model():
+    dl_log = NE_WORK / "model-download.log"
+    marker = MODEL_DIR / ".ct_model_ready"
+    if marker.is_file() and marker.read_text().strip() == MODEL_REPO and _model_complete():
+        nelog(f"Reusing local SSD weights at {MODEL_DIR}")
+        return MODEL_DIR
+    _cleanup_hf_temp()
+    free_gb = shutil.disk_usage("/content").free / 1e9
+    nelog(f"Downloading {MODEL_REPO} -> local SSD {MODEL_DIR} (free SSD: {free_gb:.1f} GB; log: {dl_log})...")
+    dl_env = {**os.environ, "HF_XET_CHUNK_CACHE_SIZE_BYTES": "0", "HF_HUB_ENABLE_HF_TRANSFER": "0"}
+    dl_env.pop("HF_XET_HIGH_PERFORMANCE", None)
+    dl_code = (
+        "import sys; from huggingface_hub import snapshot_download; "
+        "snapshot_download(repo_id=sys.argv[1], local_dir=sys.argv[2], max_workers=8)"
+    )
+    try:
+        run_logged(
+            [UV, "run", "--no-project", "--python", "3.12", "--with", "huggingface_hub[hf_xet]>=0.34",
+             "python", "-c", dl_code, MODEL_REPO, str(MODEL_DIR)],
+            dl_log,
+            env=dl_env,
+        )
+    finally:
+        _cleanup_hf_temp()
+    if not _model_complete():
+        raise RuntimeError(f"Model download incomplete in {MODEL_DIR}")
+    marker.write_text(MODEL_REPO + "\n", encoding="utf-8")
+    total_gb = sum(p.stat().st_size for p in MODEL_DIR.rglob("*") if p.is_file()) / 1e9
+    nelog(f"Model ready on local SSD: {MODEL_DIR} ({total_gb:.2f} GB)")
+    return MODEL_DIR
+
+with ThreadPoolExecutor(max_workers=2) as pool:
+    f_env = pool.submit(prepare_env)
+    f_mod = pool.submit(prepare_model)
+    while not (f_env.done() and f_mod.done()):
+        for fut in (f_env, f_mod):
+            if fut.done() and fut.exception():
+                raise fut.exception()
+        free_gb = shutil.disk_usage("/content").free / 1e9
+        nelog(
+            f"Setup heartbeat | env={'done' if f_env.done() else 'running'} "
+            f"model={'done' if f_mod.done() else 'running'} | free_ssd={free_gb:.1f} GB"
+        )
+        time.sleep(20)
+    VENV_DIR = f_env.result()
+    MODEL_DIR = f_mod.result()
+
+NEMOTRON_EMBED_SETUP_OK = True
+nelog(f"Setup complete: venv={VENV_DIR} model={MODEL_DIR} data={DATA_DIR}")
+'''.replace("__NEMOTRON_EMBED_CACHE_SOURCE__", repr((ROOT / "templates/colab_cache.py").read_text()))
+
+NEMOTRON_EMBED_SERVICE = r'''# @title 2. Service -- vLLM 0.25.0 Nemotron-3-Embed on 127.0.0.1:8000 (Bearer Auth + /v1/embeddings + /v2/embed)
+if not globals().get("NEMOTRON_EMBED_SETUP_OK"):
+    raise RuntimeError("Nemotron-3-Embed setup cell failed before completing staging; check traceback above.")
+
+(NE_WORK / "colab_asgi_common.py").write_text(__ASGI_COMMON_SOURCE__, encoding="utf-8")
+(NE_WORK / "ct_nemotron_embed_middleware.py").write_text(__NEMOTRON_EMBED_MW_SOURCE__, encoding="utf-8")
+
+SERVED_NAMES = list(dict.fromkeys([m for m in (MODEL_REPO, MODEL_ALIAS, "nemotron-embed") if m]))
+
+VLLM_ENV = {
+    **CACHE_ENV,
+    "PATH": f"{VENV_DIR}/bin:/usr/local/cuda/bin:{os.environ.get('PATH', '')}",
+    "PYTHONPATH": f"{NE_WORK}:{os.environ.get('PYTHONPATH', '')}",
+    "VIRTUAL_ENV": str(VENV_DIR),
+    "CUDA_HOME": "/usr/local/cuda",
+    "VLLM_NO_USAGE_STATS": "1",
+    "DO_NOT_TRACK": "1",
+    "FLASHINFER_DISABLE_VERSION_CHECK": "1",
+    "CT_API_TOKEN": API_TOKEN,
+    "CT_SERVICE_PORT": str(SERVICE_PORT),
+    "CT_DATA_DIR": str(DATA_DIR),
+    "CT_NEMOTRON_EMBED_REPO": MODEL_REPO,
+    "CT_NEMOTRON_EMBED_ALIAS": MODEL_ALIAS,
+    "CT_NEMOTRON_EMBED_DTYPE": DTYPE,
+    "CT_NEMOTRON_EMBED_QUANTIZATION": QUANTIZATION,
+    "CT_NEMOTRON_EMBED_MAX_MODEL_LEN": str(MAX_MODEL_LEN),
+    "CT_NEMOTRON_EMBED_MAX_BATCHED_TOKENS": str(MAX_NUM_BATCHED_TOKENS),
+    "CT_NEMOTRON_EMBED_MAX_NUM_SEQS": str(MAX_NUM_SEQS),
+}
+
+SERVER_ARGS = [
+    str(VENV_DIR / "bin" / "vllm"), "serve", str(MODEL_DIR),
+    "--served-model-name", *SERVED_NAMES,
+    "--host", "127.0.0.1",
+    "--port", str(SERVICE_PORT),
+    "--dtype", DTYPE,
+    "--gpu-memory-utilization", str(GPU_MEM_UTIL),
+    "--max-model-len", str(MAX_MODEL_LEN),
+    "--max-num-batched-tokens", str(MAX_NUM_BATCHED_TOKENS),
+    "--max-num-seqs", str(MAX_NUM_SEQS),
+    "--middleware", "ct_nemotron_embed_middleware.NemotronEmbedMiddleware",
+]
+if QUANTIZATION == "fp8":
+    SERVER_ARGS.extend(["--quantization", "fp8_per_tensor"])
+
+ct_stop_marked_proc("service", timeout=30)
+subprocess.run(["pkill", "-f", f"port {SERVICE_PORT}"], check=False)
+time.sleep(1)
+
+def start_service():
+    nelog(
+        f"Starting vLLM Nemotron-3-Embed on 127.0.0.1:{SERVICE_PORT} "
+        f"(served={SERVED_NAMES}, dtype={DTYPE}, quant={QUANTIZATION}, max_len={MAX_MODEL_LEN})"
+    )
+    return ct_spawn_marked("service", SERVER_ARGS, env=VLLM_ENV, cwd=str(NE_WORK))
+
+PROCS["service"] = (start_service(), start_service)
+'''.replace(
+    "__ASGI_COMMON_SOURCE__", repr((ROOT / "templates/colab_asgi_common.py").read_text())
+).replace(
+    "__NEMOTRON_EMBED_MW_SOURCE__", repr((ROOT / "templates/nemotron_embed_middleware.py").read_text())
+)
+
+NEMOTRON_EMBED_KEEPALIVE = r'''# @title 5. Ready + keep-alive -- wait for vLLM load, warmup /v1/embeddings + /v2/embed, verify auth, supervise
+if not globals().get("NEMOTRON_EMBED_SETUP_OK") or "service" not in PROCS:
+    raise RuntimeError("Nemotron-3-Embed service did not start because an earlier notebook cell failed.")
+
+BROWSER_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36"
+
+def http_json(url, key=None, payload=None, timeout=30):
+    headers = {"User-Agent": BROWSER_UA}
+    if key is not None:
+        headers["Authorization"] = "Bearer " + key
+    data = None
+    if payload is not None:
+        headers["Content-Type"] = "application/json"
+        data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(url, headers=headers, data=data)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            return resp.status, (json.loads(raw) if raw.strip().startswith(("{", "[")) else {})
+    except urllib.error.HTTPError as err:
+        return err.code, {}
+
+def auth_check(base, key):
+    for candidate, expected in ((None, 401), ("invalid-token-probe", 401), (key, 200)):
+        code, data = http_json(base + "/v1/models", candidate)
+        if code != expected:
+            raise RuntimeError(f"Auth test failed on {base}/v1/models: expected {expected}, got {code}")
+        if expected == 200:
+            ids = {m.get("id") for m in (data.get("data") or []) if isinstance(m, dict)}
+            for required_id in (MODEL_REPO, MODEL_ALIAS):
+                if required_id and required_id not in ids:
+                    raise RuntimeError(f"Expected model {required_id!r} in /v1/models, got {sorted(ids)}")
+    for path, body in (
+        ("/health", None),
+        ("/v2/embed", {"model": MODEL_ALIAS, "input_type": "query", "texts": ["probe"]}),
+    ):
+        unauth_code, _ = http_json(base + path, None, body)
+        if unauth_code != 401:
+            raise RuntimeError(f"Fail-closed auth check failed on {base}{path}: expected 401, got {unauth_code}")
+
+LOCAL_BASE = f"http://127.0.0.1:{SERVICE_PORT}"
+deadline = time.monotonic() + 1800
+last_notice = 0
+while time.monotonic() < deadline:
+    proc = PROCS["service"][0]
+    if proc.poll() is not None:
+        raise RuntimeError("vLLM exited during startup:\n" + ct_tail("service", 60))
+    try:
+        code, _ = http_json(LOCAL_BASE + "/health", API_TOKEN, timeout=10)
+        if code == 200:
+            break
+    except Exception:
+        pass
+    if time.monotonic() - last_notice >= 30:
+        last_line = (ct_tail("service", 3).strip().splitlines() or ["starting..."])[-1]
+        nelog(f"Waiting for vLLM Nemotron-3-Embed startup | GPU: {ct_gpu_stat()} | {last_line[:110]}")
+        last_notice = time.monotonic()
+    time.sleep(5)
+else:
+    raise RuntimeError("Timed out waiting for vLLM Nemotron-3-Embed server to become ready:\n" + ct_tail("service", 60))
+
+auth_check(LOCAL_BASE, API_TOKEN)
+
+# Warmup /v1/embeddings (OpenAI) and /v2/embed (Cohere-compatible) so JIT kernels compile before cache archive.
+c_oai, d_oai = http_json(
+    LOCAL_BASE + "/v1/embeddings",
+    API_TOKEN,
+    {
+        "model": MODEL_ALIAS,
+        "input": ["query: What is dense retrieval?", "passage: Dense retrieval encodes text into vectors."],
+    },
+    timeout=300,
+)
+if c_oai != 200 or len(d_oai.get("data") or []) != 2:
+    raise RuntimeError(f"Warmup /v1/embeddings failed: HTTP {c_oai} {d_oai}")
+v_oai = d_oai["data"][0]["embedding"]
+nelog(f"Warmup /v1/embeddings OK: HTTP {c_oai}, dim={len(v_oai)}")
+
+c_q, d_q = http_json(
+    LOCAL_BASE + "/v2/embed",
+    API_TOKEN,
+    {
+        "model": MODEL_ALIAS,
+        "input_type": "query",
+        "texts": ["What is dense retrieval?"],
+        "embedding_types": ["float"],
+        "truncate": "END",
+    },
+    timeout=300,
+)
+c_d, d_d = http_json(
+    LOCAL_BASE + "/v2/embed",
+    API_TOKEN,
+    {
+        "model": MODEL_ALIAS,
+        "input_type": "document",
+        "texts": ["Dense retrieval encodes text into dense embedding vectors for semantic search."],
+        "embedding_types": ["float"],
+        "truncate": "END",
+    },
+    timeout=300,
+)
+if c_q != 200 or c_d != 200:
+    raise RuntimeError(f"Warmup /v2/embed failed: query HTTP {c_q} {d_q}, doc HTTP {c_d} {d_d}")
+qv = (d_q.get("embeddings") or {}).get("float", [[]])[0]
+dv = (d_d.get("embeddings") or {}).get("float", [[]])[0]
+sim = sum(a * b for a, b in zip(qv, dv))
+nelog(f"Warmup /v2/embed OK: dim={len(qv)}, sample query-doc dot={sim:.4f}")
+
+for _local_c in CACHE_DIRS.values():
+    try:
+        save_cache(_local_c, CACHE_ARCHIVES, CACHE_KEY, nelog)
+    except (OSError, ValueError) as err:
+        nelog(f"Cache archive save warning ({_local_c.name}): {err}")
+
+c_info, _ = http_json(LOCAL_BASE + "/api/ct/info", API_TOKEN, timeout=15)
+if c_info != 200:
+    raise RuntimeError(f"Local /api/ct/info check failed: HTTP {c_info}")
+
+ct_public_gate(
+    PUBLIC_URL,
+    lambda: http_json(PUBLIC_URL + "/v1/models", API_TOKEN, timeout=15)[0],
+    lambda: auth_check(PUBLIC_URL, API_TOKEN),
+    nelog,
+    timeout=120,
+    interval=8,
+)
+nelog(f"Public endpoint verified: {PUBLIC_URL}/v1/models & /v1/embeddings & /v2/embed")
+
+print(f"{SERVICE} is up: {PUBLIC_URL}")
+print("CT_READY", flush=True)
+
+ct_watchdog(
+    lambda: http_json(LOCAL_BASE + "/health", API_TOKEN, timeout=10)[0] == 200,
+    start_service,
+    nelog,
+    dead_markers=(),
+    heartbeat=lambda up: nelog(f"heartbeat | up={up}s | GPU: {ct_gpu_stat()}"),
+)
+'''
+
+# ---------------------------------------------------------------------------
+# Nemotron-3.5-Rerank-8B-BF16 (A100 GPU / vLLM 0.32.0 + transformers 5.19.0 /classify & /v1/rerank)
+# ---------------------------------------------------------------------------
+
+NEMOTRON_RERANK_CFG = dict(
+    name="nemotron-rerank",
+    service_port=8000,
+    auth="builtin",
+    public_port=8000,
+    health_path="/health",
+    ready_timeout=3600,
+)
+
+NEMOTRON_RERANK_SETUP = r'''# @title 1. Setup -- parallel vLLM 0.32.0 + transformers 5.19.0 env & local SSD Nemotron-3.5-Rerank-8B-BF16 download
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+MODEL_REPO = os.environ.get("CT_NEMOTRON_RERANK_MODEL", "nvidia/Nemotron-3.5-Rerank-8B-BF16").strip() or "nvidia/Nemotron-3.5-Rerank-8B-BF16"
+MODEL_ALIAS = os.environ.get("CT_NEMOTRON_RERANK_ALIAS", "nemotron-rerank").strip() or "nemotron-rerank"
+DTYPE = os.environ.get("CT_NEMOTRON_RERANK_DTYPE", "bfloat16").strip().lower() or "bfloat16"
+MAX_MODEL_LEN = int(os.environ.get("CT_NEMOTRON_RERANK_MAX_MODEL_LEN") or "32768")
+MAX_NUM_SEQS = int(os.environ.get("CT_NEMOTRON_RERANK_MAX_NUM_SEQS") or "4")
+GPU_MEM_UTIL = float(os.environ.get("CT_NEMOTRON_RERANK_GPU_MEM") or "0.85")
+if not 0.2 <= GPU_MEM_UTIL <= 0.95:
+    raise RuntimeError(f"CT_NEMOTRON_RERANK_GPU_MEM must be within 0.2-0.95, got {GPU_MEM_UTIL}")
+if DTYPE not in ("bfloat16", "float16"):
+    raise RuntimeError(f"Unsupported CT_NEMOTRON_RERANK_DTYPE={DTYPE!r}; expected 'bfloat16' or 'float16'")
+if MAX_NUM_SEQS < 1:
+    raise RuntimeError(f"CT_NEMOTRON_RERANK_MAX_NUM_SEQS must be >= 1, got {MAX_NUM_SEQS}")
+
+NR_WORK = Path("/content/nemotron-rerank")
+VENV_DIR = NR_WORK / "venv"
+MODEL_DIR = NR_WORK / "model" / MODEL_REPO.split("/")[-1]
+CACHE_DIRS = {
+    name: NR_WORK / name
+    for name in ("vllm-cache", "triton-cache", "flashinfer-cache", "inductor-cache")
+}
+for _d in (NR_WORK, MODEL_DIR.parent, *CACHE_DIRS.values()):
+    _d.mkdir(parents=True, exist_ok=True)
+
+def nrlog(msg):
+    print(time.strftime("[%F %T] [nemotron-rerank] ") + msg, flush=True)
+
+_gpu_line = ct_gpu_stat("name,memory.total,compute_cap").splitlines()[0]
+if _gpu_line == "cpu/no-gpu":
+    raise RuntimeError("Nemotron-3.5-Rerank-8B requires an NVIDIA GPU (A100 / L4 / H100 / G4); got a CPU runtime")
+_gpu_name, _gpu_mem, _gpu_cc = (x.strip() for x in _gpu_line.split(","))
+GPU_TOTAL_GIB = float(_gpu_mem.split()[0]) / 1024.0
+_cc_val = float(_gpu_cc)
+if DTYPE == "bfloat16" and _cc_val < 8.0:
+    raise RuntimeError(f"BF16 requires Ampere or newer (sm>=8.0); {_gpu_name} is sm{_gpu_cc}")
+if DTYPE == "float16" and _cc_val < 7.5:
+    raise RuntimeError(f"FP16 requires Turing or newer (sm>=7.5); {_gpu_name} is sm{_gpu_cc}")
+
+nrlog(
+    f"GPU {_gpu_name} {GPU_TOTAL_GIB:.1f} GiB sm{_gpu_cc} | model={MODEL_REPO} alias={MODEL_ALIAS} "
+    f"dtype={DTYPE} max_len={MAX_MODEL_LEN} max_seqs={MAX_NUM_SEQS} util={GPU_MEM_UTIL}"
+)
+
+(NR_WORK / "colab_cache.py").write_text(__NEMOTRON_RERANK_CACHE_SOURCE__, encoding="utf-8")
+sys.path.insert(0, str(NR_WORK))
+from colab_cache import restore_cache, save_cache
+
+CACHE_KEY = f"nemotron-rerank-vllm0.32.0-tf5.19.0-py312-{DTYPE}-sm" + _gpu_cc.replace(".", "")
+CACHE_ARCHIVES = Path(DATA_DIR) / "cache-archives"
+CACHE_ENV = {
+    "VLLM_CACHE_ROOT": str(CACHE_DIRS["vllm-cache"]),
+    "TRITON_CACHE_DIR": str(CACHE_DIRS["triton-cache"]),
+    "FLASHINFER_WORKSPACE_BASE": str(CACHE_DIRS["flashinfer-cache"]),
+    "TORCHINDUCTOR_CACHE_DIR": str(CACHE_DIRS["inductor-cache"]),
+}
+for _local_c in CACHE_DIRS.values():
+    try:
+        restore_cache(_local_c, Path(DATA_DIR) / _local_c.name, CACHE_ARCHIVES, CACHE_KEY, nrlog)
+    except (OSError, ValueError) as err:
+        nrlog(f"Cache restore warning ({_local_c.name}): {err}; continuing")
+
+if not shutil.which("uv"):
+    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-U", "uv"], check=True)
+UV = shutil.which("uv") or "uv"
+
+def run_logged(cmd, log_path, env=None, cwd=None):
+    with open(log_path, "a", encoding="utf-8") as f:
+        f.write(f"\n$ {' '.join(str(x) for x in cmd)}\n")
+        f.flush()
+        res = subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT, env=env, cwd=cwd, text=True)
+    if res.returncode != 0:
+        tail = "".join(open(log_path, errors="replace").readlines()[-45:])
+        raise RuntimeError(f"Command failed ({res.returncode}): {' '.join(str(x) for x in cmd[:5])}\n{tail}")
+
+def prepare_env():
+    env_log = NR_WORK / "env-setup.log"
+    marker = VENV_DIR / ".ct_nemotron_rerank_ready"
+    signature = "vllm==0.32.0 transformers==5.19.0 pillow py312\n"
+    py_bin = VENV_DIR / "bin" / "python"
+    vllm_bin = VENV_DIR / "bin" / "vllm"
+    if marker.is_file() and marker.read_text() == signature and py_bin.is_file() and vllm_bin.is_file():
+        if subprocess.run([str(py_bin), "-c", "import vllm, transformers, PIL, starlette"], capture_output=True, timeout=300).returncode == 0:
+            nrlog("Reusing existing vLLM 0.32.0 + transformers 5.19.0 virtualenv")
+            return VENV_DIR
+    nrlog(f"Installing vllm==0.32.0 transformers==5.19.0 pillow (py3.12; log: {env_log})...")
+    run_logged([UV, "venv", "--python", "3.12", "--seed", "--clear", str(VENV_DIR)], env_log)
+    run_logged([UV, "pip", "install", "--python", str(py_bin), "vllm==0.32.0", "transformers==5.19.0", "pillow"], env_log)
+    marker.write_text(signature, encoding="utf-8")
+    nrlog("vLLM 0.32.0 + transformers 5.19.0 virtualenv ready")
+    return VENV_DIR
+
+REQUIRED_RERANK_FILES = (
+    "config.json",
+    "chat_template.jinja",
+    "tokenizer.json",
+    "processor_config.json",
+    "model.safetensors.index.json",
+)
+
+def _model_complete():
+    if not MODEL_DIR.is_dir():
+        return False
+    for rel in REQUIRED_RERANK_FILES:
+        p = MODEL_DIR / rel
+        if not p.is_file() or p.stat().st_size == 0:
+            return False
+    try:
+        idx_data = json.loads((MODEL_DIR / "model.safetensors.index.json").read_text(encoding="utf-8"))
+        shard_names = sorted(set((idx_data.get("weight_map") or {}).values()))
+    except Exception:
+        return False
+    if not shard_names:
+        return False
+    for name in shard_names:
+        sp = MODEL_DIR / name
+        if not sp.is_file() or sp.stat().st_size == 0:
+            return False
+        with sp.open("rb") as handle:
+            if handle.read(64).startswith(b"version https://git-lfs"):
+                return False
+    return True
+
+def _cleanup_hf_temp():
+    for p in ("/root/.cache/huggingface/xet", "/root/.cache/huggingface/hub", str(MODEL_DIR / ".cache")):
+        shutil.rmtree(p, ignore_errors=True)
+
+def prepare_model():
+    dl_log = NR_WORK / "model-download.log"
+    marker = MODEL_DIR / ".ct_model_ready"
+    if marker.is_file() and marker.read_text().strip() == MODEL_REPO and _model_complete():
+        nrlog(f"Reusing local SSD weights at {MODEL_DIR}")
+        return MODEL_DIR
+    _cleanup_hf_temp()
+    free_gb = shutil.disk_usage("/content").free / 1e9
+    nrlog(f"Downloading {MODEL_REPO} -> local SSD {MODEL_DIR} (free SSD: {free_gb:.1f} GB; log: {dl_log})...")
+    dl_env = {**os.environ, "HF_XET_CHUNK_CACHE_SIZE_BYTES": "0", "HF_HUB_ENABLE_HF_TRANSFER": "0"}
+    dl_env.pop("HF_XET_HIGH_PERFORMANCE", None)
+    dl_code = (
+        "import sys; from huggingface_hub import snapshot_download; "
+        "snapshot_download(repo_id=sys.argv[1], local_dir=sys.argv[2], max_workers=8)"
+    )
+    try:
+        run_logged(
+            [UV, "run", "--no-project", "--python", "3.12", "--with", "huggingface_hub[hf_xet]>=0.34",
+             "python", "-c", dl_code, MODEL_REPO, str(MODEL_DIR)],
+            dl_log,
+            env=dl_env,
+        )
+    finally:
+        _cleanup_hf_temp()
+    if not _model_complete():
+        raise RuntimeError(f"Model download incomplete in {MODEL_DIR}")
+    marker.write_text(MODEL_REPO + "\n", encoding="utf-8")
+    total_gb = sum(p.stat().st_size for p in MODEL_DIR.rglob("*") if p.is_file()) / 1e9
+    nrlog(f"Model ready on local SSD: {MODEL_DIR} ({total_gb:.2f} GB)")
+    return MODEL_DIR
+
+with ThreadPoolExecutor(max_workers=2) as pool:
+    f_env = pool.submit(prepare_env)
+    f_mod = pool.submit(prepare_model)
+    while not (f_env.done() and f_mod.done()):
+        for fut in (f_env, f_mod):
+            if fut.done() and fut.exception():
+                raise fut.exception()
+        free_gb = shutil.disk_usage("/content").free / 1e9
+        nrlog(
+            f"Setup heartbeat | env={'done' if f_env.done() else 'running'} "
+            f"model={'done' if f_mod.done() else 'running'} | free_ssd={free_gb:.1f} GB"
+        )
+        time.sleep(20)
+    VENV_DIR = f_env.result()
+    MODEL_DIR = f_mod.result()
+
+NEMOTRON_RERANK_SETUP_OK = True
+nrlog(f"Setup complete: venv={VENV_DIR} model={MODEL_DIR} data={DATA_DIR}")
+'''.replace("__NEMOTRON_RERANK_CACHE_SOURCE__", repr((ROOT / "templates/colab_cache.py").read_text()))
+
+NEMOTRON_RERANK_SERVICE = r'''# @title 2. Service -- vLLM 0.32.0 Nemotron-3.5-Rerank-8B on 127.0.0.1:8000 (Bearer Auth + /v1/rerank + /classify)
+if not globals().get("NEMOTRON_RERANK_SETUP_OK"):
+    raise RuntimeError("Nemotron-3.5-Rerank setup cell failed before completing staging; check traceback above.")
+
+(NR_WORK / "colab_asgi_common.py").write_text(__ASGI_COMMON_SOURCE__, encoding="utf-8")
+(NR_WORK / "ct_nemotron_rerank_middleware.py").write_text(__NEMOTRON_RERANK_MW_SOURCE__, encoding="utf-8")
+
+SERVED_NAMES = list(dict.fromkeys([m for m in (MODEL_REPO, MODEL_ALIAS, "nemotron-rerank") if m]))
+
+VLLM_ENV = {
+    **CACHE_ENV,
+    "PATH": f"{VENV_DIR}/bin:/usr/local/cuda/bin:{os.environ.get('PATH', '')}",
+    "PYTHONPATH": f"{NR_WORK}:{os.environ.get('PYTHONPATH', '')}",
+    "VIRTUAL_ENV": str(VENV_DIR),
+    "CUDA_HOME": "/usr/local/cuda",
+    "VLLM_NO_USAGE_STATS": "1",
+    "DO_NOT_TRACK": "1",
+    "FLASHINFER_DISABLE_VERSION_CHECK": "1",
+    "CT_API_TOKEN": API_TOKEN,
+    "CT_SERVICE_PORT": str(SERVICE_PORT),
+    "CT_DATA_DIR": str(DATA_DIR),
+    "CT_NEMOTRON_RERANK_MODEL": MODEL_REPO,
+    "CT_NEMOTRON_RERANK_ALIAS": MODEL_ALIAS,
+    "CT_NEMOTRON_RERANK_DTYPE": DTYPE,
+    "CT_NEMOTRON_RERANK_MAX_MODEL_LEN": str(MAX_MODEL_LEN),
+    "CT_NEMOTRON_RERANK_MAX_NUM_SEQS": str(MAX_NUM_SEQS),
+}
+
+SERVER_ARGS = [
+    str(VENV_DIR / "bin" / "vllm"), "serve", str(MODEL_DIR),
+    "--served-model-name", *SERVED_NAMES,
+    "--host", "127.0.0.1",
+    "--port", str(SERVICE_PORT),
+    "--runner", "pooling",
+    "--dtype", DTYPE,
+    "--gpu-memory-utilization", str(GPU_MEM_UTIL),
+    "--max-model-len", str(MAX_MODEL_LEN),
+    "--compilation-config", '{"compile_mm_encoder":true}',
+    "--max-num-seqs", str(MAX_NUM_SEQS),
+    "--limit-mm-per-prompt", '{"image":1}',
+    "--pooler-config", '{"seq_pooling_type":"MEAN","use_activation":false}',
+    "--chat-template", str(MODEL_DIR / "chat_template.jinja"),
+    "--chat-template-content-format", "openai",
+    "--middleware", "ct_nemotron_rerank_middleware.NemotronRerankMiddleware",
+]
+
+ct_stop_marked_proc("service", timeout=30)
+subprocess.run(["pkill", "-f", f"port {SERVICE_PORT}"], check=False)
+time.sleep(1)
+
+def start_service():
+    nrlog(
+        f"Starting vLLM Nemotron-3.5-Rerank on 127.0.0.1:{SERVICE_PORT} "
+        f"(served={SERVED_NAMES}, dtype={DTYPE}, max_len={MAX_MODEL_LEN}, max_seqs={MAX_NUM_SEQS})"
+    )
+    return ct_spawn_marked("service", SERVER_ARGS, env=VLLM_ENV, cwd=str(NR_WORK))
+
+PROCS["service"] = (start_service(), start_service)
+'''.replace(
+    "__ASGI_COMMON_SOURCE__", repr((ROOT / "templates/colab_asgi_common.py").read_text())
+).replace(
+    "__NEMOTRON_RERANK_MW_SOURCE__", repr((ROOT / "templates/nemotron_rerank_middleware.py").read_text())
+)
+
+NEMOTRON_RERANK_KEEPALIVE = r'''# @title 5. Ready + keep-alive -- wait for vLLM load, warmup text+image rerank, verify auth, supervise
+if not globals().get("NEMOTRON_RERANK_SETUP_OK") or "service" not in PROCS:
+    raise RuntimeError("Nemotron-3.5-Rerank service did not start because an earlier notebook cell failed.")
+
+import base64 as _b64, struct as _struct, zlib as _zlib
+
+BROWSER_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36"
+
+def http_json(url, key=None, payload=None, timeout=30):
+    headers = {"User-Agent": BROWSER_UA}
+    if key is not None:
+        headers["Authorization"] = "Bearer " + key
+    data = None
+    if payload is not None:
+        headers["Content-Type"] = "application/json"
+        data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(url, headers=headers, data=data)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            return resp.status, (json.loads(raw) if raw.strip().startswith(("{", "[")) else {})
+    except urllib.error.HTTPError as err:
+        return err.code, {}
+
+def _tiny_png_data_uri(width=28, height=28):
+    raw_rows = b"".join(b"\x00" + (b"\x40\x90\x20" * width) for _ in range(height))
+    def chunk(tag, body):
+        return _struct.pack(">I", len(body)) + tag + body + _struct.pack(">I", _zlib.crc32(tag + body) & 0xFFFFFFFF)
+    png = (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", _struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", _zlib.compress(raw_rows))
+        + chunk(b"IEND", b"")
+    )
+    return "data:image/png;base64," + _b64.b64encode(png).decode("ascii")
+
+def auth_check(base, key):
+    for candidate, expected in ((None, 401), ("invalid-token-probe", 401), (key, 200)):
+        code, data = http_json(base + "/v1/models", candidate)
+        if code != expected:
+            raise RuntimeError(f"Auth test failed on {base}/v1/models: expected {expected}, got {code}")
+        if expected == 200:
+            ids = {m.get("id") for m in (data.get("data") or []) if isinstance(m, dict)}
+            for required_id in (MODEL_REPO, MODEL_ALIAS):
+                if required_id and required_id not in ids:
+                    raise RuntimeError(f"Expected model {required_id!r} in /v1/models, got {sorted(ids)}")
+    for path, body in (
+        ("/health", None),
+        ("/classify", {"model": MODEL_ALIAS, "messages": [{"role": "query", "content": [{"type": "text", "text": "q"}]}]}),
+        ("/v1/rerank", {"model": MODEL_ALIAS, "query": "q", "documents": ["d"]}),
+    ):
+        unauth_code, _ = http_json(base + path, None, body)
+        if unauth_code != 401:
+            raise RuntimeError(f"Fail-closed auth check failed on {base}{path}: expected 401, got {unauth_code}")
+
+LOCAL_BASE = f"http://127.0.0.1:{SERVICE_PORT}"
+deadline = time.monotonic() + 2400
+last_notice = 0
+while time.monotonic() < deadline:
+    proc = PROCS["service"][0]
+    if proc.poll() is not None:
+        raise RuntimeError("vLLM exited during startup:\n" + ct_tail("service", 60))
+    try:
+        code, _ = http_json(LOCAL_BASE + "/health", API_TOKEN, timeout=10)
+        if code == 200:
+            break
+    except Exception:
+        pass
+    if time.monotonic() - last_notice >= 30:
+        last_line = (ct_tail("service", 3).strip().splitlines() or ["starting..."])[-1]
+        nrlog(f"Waiting for vLLM Nemotron-3.5-Rerank startup | GPU: {ct_gpu_stat()} | {last_line[:110]}")
+        last_notice = time.monotonic()
+    time.sleep(5)
+else:
+    raise RuntimeError("Timed out waiting for vLLM Nemotron-3.5-Rerank server to become ready:\n" + ct_tail("service", 60))
+
+auth_check(LOCAL_BASE, API_TOKEN)
+
+# Warmup 1: /classify text pair
+c_cls, d_cls = http_json(
+    LOCAL_BASE + "/classify",
+    API_TOKEN,
+    {
+        "model": MODEL_ALIAS,
+        "messages": [
+            {"role": "query", "content": [{"type": "text", "text": "What is NVIDIA NeMo?"}]},
+            {"role": "document", "content": [{"type": "text", "text": "NeMo Framework develops LLMs and multimodal models."}]},
+        ],
+        "add_special_tokens": False,
+        "use_activation": False,
+    },
+    timeout=300,
+)
+if c_cls != 200:
+    raise RuntimeError(f"Warmup /classify failed: HTTP {c_cls} {d_cls}")
+nrlog(f"Warmup /classify OK: score={d_cls['data'][0]['probs'][0]:.4f}")
+
+# Warmup 2: /v1/rerank with text + image documents to compile Pixtral vision encoder before caching
+c_rr, d_rr = http_json(
+    LOCAL_BASE + "/v1/rerank",
+    API_TOKEN,
+    {
+        "model": MODEL_ALIAS,
+        "query": "What is NVIDIA NeMo?",
+        "documents": [
+            "NeMo Framework develops LLMs and multimodal models.",
+            "Bananas are yellow tropical fruit.",
+            {"text": "NeMo multimodal diagram", "image": _tiny_png_data_uri()},
+        ],
+    },
+    timeout=300,
+)
+if c_rr != 200 or len(d_rr.get("results") or []) != 3:
+    raise RuntimeError(f"Warmup /v1/rerank failed: HTTP {c_rr} {d_rr}")
+nrlog(f"Warmup /v1/rerank (text + image) OK: top={d_rr['results'][0]}")
+
+for _local_c in CACHE_DIRS.values():
+    try:
+        save_cache(_local_c, CACHE_ARCHIVES, CACHE_KEY, nrlog)
+    except (OSError, ValueError) as err:
+        nrlog(f"Cache archive save warning ({_local_c.name}): {err}")
+
+c_info, _ = http_json(LOCAL_BASE + "/api/ct/info", API_TOKEN, timeout=15)
+if c_info != 200:
+    raise RuntimeError(f"Local /api/ct/info check failed: HTTP {c_info}")
+
+ct_public_gate(
+    PUBLIC_URL,
+    lambda: http_json(PUBLIC_URL + "/v1/models", API_TOKEN, timeout=15)[0],
+    lambda: auth_check(PUBLIC_URL, API_TOKEN),
+    nrlog,
+    timeout=120,
+    interval=8,
+)
+nrlog(f"Public endpoint verified: {PUBLIC_URL}/v1/models & /v1/rerank & /classify")
+
+print(f"{SERVICE} is up: {PUBLIC_URL}")
+print("CT_READY", flush=True)
+
+ct_watchdog(
+    lambda: http_json(LOCAL_BASE + "/health", API_TOKEN, timeout=10)[0] == 200,
+    start_service,
+    nrlog,
+    dead_markers=(),
+    heartbeat=lambda up: nrlog(f"heartbeat | up={up}s | GPU: {ct_gpu_stat()}"),
+)
+'''
+
+# ---------------------------------------------------------------------------
+# NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16 (G4 GPU / vLLM 0.27.1 + fastokens)
+# ---------------------------------------------------------------------------
+
+NEMOTRON_LIGHTNING_CFG = dict(
+    name="nemotron-lightning",
+    service_port=8000,
+    auth="builtin",
+    public_port=8000,
+    health_path="/health",
+    ready_timeout=3600,
+)
+
+NEMOTRON_LIGHTNING_SETUP = r'''# @title 1. Setup -- parallel vLLM 0.27.1 + fastokens env & local SSD Nemotron-3.5-Lightning-30B-A3B-BF16 download
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+MODEL_REPO = os.environ.get(
+    "CT_NEMOTRON_LIGHTNING_MODEL",
+    "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16",
+).strip() or "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16"
+MODEL_ALIAS = os.environ.get("CT_NEMOTRON_LIGHTNING_ALIAS", "nemotron-lightning").strip() or "nemotron-lightning"
+MAX_MODEL_LEN = int(os.environ.get("CT_NEMOTRON_LIGHTNING_MAX_MODEL_LEN") or "262144")
+MAX_NUM_SEQS = int(os.environ.get("CT_NEMOTRON_LIGHTNING_MAX_NUM_SEQS") or "128")
+GPU_MEM_UTIL = float(os.environ.get("CT_NEMOTRON_LIGHTNING_GPU_MEM") or "0.90")
+MAMBA_DTYPE = os.environ.get("CT_NEMOTRON_LIGHTNING_MAMBA_DTYPE", "float16").strip().lower() or "float16"
+MTP_TOKENS = int(os.environ.get("CT_NEMOTRON_LIGHTNING_MTP") or "0")
+
+if not 0.2 <= GPU_MEM_UTIL <= 0.96:
+    raise RuntimeError(f"CT_NEMOTRON_LIGHTNING_GPU_MEM must be within 0.2-0.96, got {GPU_MEM_UTIL}")
+if MAMBA_DTYPE not in ("float16", "float32"):
+    raise RuntimeError(f"Unsupported CT_NEMOTRON_LIGHTNING_MAMBA_DTYPE={MAMBA_DTYPE!r}; expected 'float16' or 'float32'")
+if MTP_TOKENS < 0:
+    raise RuntimeError(f"CT_NEMOTRON_LIGHTNING_MTP must be >= 0, got {MTP_TOKENS}")
+
+NL_WORK = Path("/content/nemotron-lightning")
+VENV_DIR = NL_WORK / "venv"
+MODEL_DIR = NL_WORK / "model" / MODEL_REPO.split("/")[-1]
+CACHE_DIRS = {
+    name: NL_WORK / name
+    for name in ("vllm-cache", "triton-cache", "flashinfer-cache", "inductor-cache")
+}
+for _d in (NL_WORK, MODEL_DIR.parent, *CACHE_DIRS.values()):
+    _d.mkdir(parents=True, exist_ok=True)
+
+def nllog(msg):
+    print(time.strftime("[%F %T] [nemotron-lightning] ") + msg, flush=True)
+
+_gpu_line = ct_gpu_stat("name,memory.total,compute_cap").splitlines()[0]
+if _gpu_line == "cpu/no-gpu":
+    raise RuntimeError("Nemotron-3.5-Lightning-30B-A3B-BF16 requires an NVIDIA GPU (G4 / H100 / A100-80GB); got CPU")
+_gpu_name, _gpu_mem, _gpu_cc = (x.strip() for x in _gpu_line.split(","))
+GPU_TOTAL_GIB = float(_gpu_mem.split()[0]) / 1024.0
+_cc_val = float(_gpu_cc)
+if _cc_val < 8.0:
+    raise RuntimeError(f"Nemotron-3.5-Lightning BF16 requires Ampere or newer (sm>=8.0); {_gpu_name} is sm{_gpu_cc}")
+_is_default_bf16 = "bf16" in MODEL_REPO.lower() and not any(q in MODEL_REPO.lower() for q in ("nvfp4", "w4a16", "fp8", "gguf"))
+if _is_default_bf16 and GPU_TOTAL_GIB < 72.0:
+    raise RuntimeError(
+        f"Nemotron-3.5-Lightning-30B-A3B-BF16 weights (~65.8 GB) require >= 80 GiB VRAM (G4 96 GB / H100 80 GB); "
+        f"detected {_gpu_name} ({GPU_TOTAL_GIB:.1f} GiB)"
+    )
+
+nllog(
+    f"GPU {_gpu_name} {GPU_TOTAL_GIB:.1f} GiB sm{_gpu_cc} | model={MODEL_REPO} alias={MODEL_ALIAS} "
+    f"ctx={MAX_MODEL_LEN} max_seqs={MAX_NUM_SEQS} mamba={MAMBA_DTYPE} mtp={MTP_TOKENS} util={GPU_MEM_UTIL}"
+)
+
+(NL_WORK / "colab_cache.py").write_text(__NEMOTRON_LIGHTNING_CACHE_SOURCE__, encoding="utf-8")
+sys.path.insert(0, str(NL_WORK))
+from colab_cache import restore_cache, save_cache
+
+CACHE_KEY = f"nemotron-lightning-vllm0.27.1-py312-mtp{MTP_TOKENS}-sm" + _gpu_cc.replace(".", "")
+CACHE_ARCHIVES = Path(DATA_DIR) / "cache-archives"
+CACHE_ENV = {
+    "VLLM_CACHE_ROOT": str(CACHE_DIRS["vllm-cache"]),
+    "TRITON_CACHE_DIR": str(CACHE_DIRS["triton-cache"]),
+    "FLASHINFER_WORKSPACE_BASE": str(CACHE_DIRS["flashinfer-cache"]),
+    "TORCHINDUCTOR_CACHE_DIR": str(CACHE_DIRS["inductor-cache"]),
+}
+for _local_c in CACHE_DIRS.values():
+    try:
+        restore_cache(_local_c, Path(DATA_DIR) / _local_c.name, CACHE_ARCHIVES, CACHE_KEY, nllog)
+    except (OSError, ValueError) as err:
+        nllog(f"Cache restore warning ({_local_c.name}): {err}; continuing")
+
+if not shutil.which("uv"):
+    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-U", "uv"], check=True)
+UV = shutil.which("uv") or "uv"
+
+def run_logged(cmd, log_path, env=None, cwd=None):
+    with open(log_path, "a", encoding="utf-8") as f:
+        f.write(f"\n$ {' '.join(str(x) for x in cmd)}\n")
+        f.flush()
+        res = subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT, env=env, cwd=cwd, text=True)
+    if res.returncode != 0:
+        tail = "".join(open(log_path, errors="replace").readlines()[-45:])
+        raise RuntimeError(f"Command failed ({res.returncode}): {' '.join(str(x) for x in cmd[:5])}\n{tail}")
+
+def prepare_env():
+    env_log = NL_WORK / "env-setup.log"
+    marker = VENV_DIR / ".ct_nemotron_lightning_ready"
+    signature = "vllm==0.27.1 fastokens>=0.3.5 py312\n"
+    py_bin = VENV_DIR / "bin" / "python"
+    vllm_bin = VENV_DIR / "bin" / "vllm"
+    if marker.is_file() and marker.read_text() == signature and py_bin.is_file() and vllm_bin.is_file():
+        if subprocess.run([str(py_bin), "-c", "import vllm, fastokens, starlette"], capture_output=True, timeout=300).returncode == 0:
+            nllog("Reusing existing vLLM 0.27.1 + fastokens virtualenv")
+            return VENV_DIR
+    nllog(f"Installing vllm==0.27.1 + fastokens>=0.3.5 (py3.12; log: {env_log})...")
+    run_logged([UV, "venv", "--python", "3.12", "--seed", "--clear", str(VENV_DIR)], env_log)
+    run_logged([UV, "pip", "install", "--python", str(py_bin), "vllm==0.27.1", "fastokens>=0.3.5"], env_log)
+    marker.write_text(signature, encoding="utf-8")
+    nllog("vLLM 0.27.1 + fastokens virtualenv ready")
+    return VENV_DIR
+
+REQUIRED_LIGHTNING_FILES = (
+    "config.json",
+    "chat_template.jinja",
+    "tokenizer.json",
+    "model.safetensors.index.json",
+)
+
+def _model_complete():
+    if not MODEL_DIR.is_dir():
+        return False
+    for rel in REQUIRED_LIGHTNING_FILES:
+        p = MODEL_DIR / rel
+        if not p.is_file() or p.stat().st_size == 0:
+            return False
+    try:
+        idx_data = json.loads((MODEL_DIR / "model.safetensors.index.json").read_text(encoding="utf-8"))
+        shard_names = sorted(set((idx_data.get("weight_map") or {}).values()))
+    except Exception:
+        return False
+    if not shard_names:
+        return False
+    for name in shard_names:
+        sp = MODEL_DIR / name
+        if not sp.is_file() or sp.stat().st_size == 0:
+            return False
+        with sp.open("rb") as handle:
+            if handle.read(64).startswith(b"version https://git-lfs"):
+                return False
+    return True
+
+def _cleanup_hf_temp():
+    for p in ("/root/.cache/huggingface/xet", "/root/.cache/huggingface/hub", str(MODEL_DIR / ".cache")):
+        shutil.rmtree(p, ignore_errors=True)
+
+def prepare_model():
+    dl_log = NL_WORK / "model-download.log"
+    marker = MODEL_DIR / ".ct_model_ready"
+    if marker.is_file() and marker.read_text().strip() == MODEL_REPO and _model_complete():
+        nllog(f"Reusing local SSD weights at {MODEL_DIR}")
+        return MODEL_DIR
+    _cleanup_hf_temp()
+    free_gb = shutil.disk_usage("/content").free / 1e9
+    nllog(f"Downloading {MODEL_REPO} (~65.8 GB) -> local SSD {MODEL_DIR} (free SSD: {free_gb:.1f} GB; log: {dl_log})...")
+    dl_env = {**os.environ, "HF_XET_CHUNK_CACHE_SIZE_BYTES": "0", "HF_HUB_ENABLE_HF_TRANSFER": "0"}
+    dl_env.pop("HF_XET_HIGH_PERFORMANCE", None)
+    dl_code = (
+        "import sys; from huggingface_hub import snapshot_download; "
+        "snapshot_download(repo_id=sys.argv[1], local_dir=sys.argv[2], max_workers=8, ignore_patterns=['*.png'])"
+    )
+    try:
+        run_logged(
+            [UV, "run", "--no-project", "--python", "3.12", "--with", "huggingface_hub[hf_xet]>=0.34",
+             "python", "-c", dl_code, MODEL_REPO, str(MODEL_DIR)],
+            dl_log,
+            env=dl_env,
+        )
+    finally:
+        _cleanup_hf_temp()
+    if not _model_complete():
+        raise RuntimeError(f"Model download incomplete in {MODEL_DIR}")
+    marker.write_text(MODEL_REPO + "\n", encoding="utf-8")
+    total_gb = sum(p.stat().st_size for p in MODEL_DIR.rglob("*") if p.is_file()) / 1e9
+    nllog(f"Model ready on local SSD: {MODEL_DIR} ({total_gb:.2f} GB)")
+    return MODEL_DIR
+
+with ThreadPoolExecutor(max_workers=2) as pool:
+    f_env = pool.submit(prepare_env)
+    f_mod = pool.submit(prepare_model)
+    while not (f_env.done() and f_mod.done()):
+        for fut in (f_env, f_mod):
+            if fut.done() and fut.exception():
+                raise fut.exception()
+        free_gb = shutil.disk_usage("/content").free / 1e9
+        nllog(
+            f"Setup heartbeat | env={'done' if f_env.done() else 'running'} "
+            f"model={'done' if f_mod.done() else 'running'} | free_ssd={free_gb:.1f} GB"
+        )
+        time.sleep(20)
+    VENV_DIR = f_env.result()
+    MODEL_DIR = f_mod.result()
+
+NEMOTRON_LIGHTNING_SETUP_OK = True
+nllog(f"Setup complete: venv={VENV_DIR} model={MODEL_DIR} data={DATA_DIR}")
+'''.replace("__NEMOTRON_LIGHTNING_CACHE_SOURCE__", repr((ROOT / "templates/colab_cache.py").read_text()))
+
+NEMOTRON_LIGHTNING_SERVICE = r'''# @title 2. Service -- vLLM 0.27.1 Nemotron-3.5-Lightning-30B-A3B-BF16 on 127.0.0.1:8000 (Bearer/Anthropic Auth)
+if not globals().get("NEMOTRON_LIGHTNING_SETUP_OK"):
+    raise RuntimeError("Nemotron-3.5-Lightning setup cell failed before completing staging; check traceback above.")
+
+(NL_WORK / "colab_asgi_common.py").write_text(__ASGI_COMMON_SOURCE__, encoding="utf-8")
+(NL_WORK / "ct_nemotron_lightning_middleware.py").write_text(__NEMOTRON_LIGHTNING_MW_SOURCE__, encoding="utf-8")
+
+SERVED_NAMES = list(dict.fromkeys([m for m in (MODEL_REPO, MODEL_ALIAS, "nemotron-lightning") if m]))
+
+VLLM_ENV = {
+    **CACHE_ENV,
+    "PATH": f"{VENV_DIR}/bin:/usr/local/cuda/bin:{os.environ.get('PATH', '')}",
+    "PYTHONPATH": f"{NL_WORK}:{os.environ.get('PYTHONPATH', '')}",
+    "VIRTUAL_ENV": str(VENV_DIR),
+    "CUDA_HOME": "/usr/local/cuda",
+    "VLLM_NO_USAGE_STATS": "1",
+    "DO_NOT_TRACK": "1",
+    "VLLM_USE_FASTOKENS": "1",
+    "FLASHINFER_DISABLE_VERSION_CHECK": "1",
+    "CT_API_TOKEN": API_TOKEN,
+    "CT_SERVICE_PORT": str(SERVICE_PORT),
+    "CT_DATA_DIR": str(DATA_DIR),
+    "CT_NEMOTRON_LIGHTNING_MODEL": MODEL_REPO,
+    "CT_NEMOTRON_LIGHTNING_ALIAS": MODEL_ALIAS,
+    "CT_NEMOTRON_LIGHTNING_MAX_MODEL_LEN": str(MAX_MODEL_LEN),
+    "CT_NEMOTRON_LIGHTNING_MAX_NUM_SEQS": str(MAX_NUM_SEQS),
+    "CT_NEMOTRON_LIGHTNING_MAMBA_DTYPE": MAMBA_DTYPE,
+    "CT_NEMOTRON_LIGHTNING_MTP": str(MTP_TOKENS),
+}
+if MAX_MODEL_LEN > 262144:
+    VLLM_ENV["VLLM_ALLOW_LONG_MAX_MODEL_LEN"] = "1"
+
+SERVER_ARGS = [
+    str(VENV_DIR / "bin" / "vllm"), "serve", str(MODEL_DIR),
+    "--served-model-name", *SERVED_NAMES,
+    "--host", "127.0.0.1",
+    "--port", str(SERVICE_PORT),
+    "--dtype", "bfloat16",
+    "--gpu-memory-utilization", str(GPU_MEM_UTIL),
+    "--max-model-len", str(MAX_MODEL_LEN),
+    "--max-num-seqs", str(MAX_NUM_SEQS),
+    "--enable-prefix-caching",
+    "--async-scheduling",
+    "--mamba-backend", "flashinfer",
+    "--mamba-ssm-cache-dtype", MAMBA_DTYPE,
+    "--enable-mamba-cache-stochastic-rounding",
+    "--mamba-cache-philox-rounds", "5",
+    "--reasoning-parser", "nemotron_v3",
+    "--tool-call-parser", "qwen3_coder",
+    "--enable-auto-tool-choice",
+    "--middleware", "ct_nemotron_lightning_middleware.NemotronLightningMiddleware",
+]
+if MTP_TOKENS > 0:
+    SERVER_ARGS.extend([
+        "--speculative-config",
+        json.dumps({"method": "mtp", "num_speculative_tokens": MTP_TOKENS}),
+    ])
+
+ct_stop_marked_proc("service", timeout=30)
+subprocess.run(["pkill", "-f", f"port {SERVICE_PORT}"], check=False)
+time.sleep(1)
+
+def start_service():
+    nllog(
+        f"Starting vLLM Nemotron-3.5-Lightning on 127.0.0.1:{SERVICE_PORT} "
+        f"(served={SERVED_NAMES}, ctx={MAX_MODEL_LEN}, max_seqs={MAX_NUM_SEQS}, mamba={MAMBA_DTYPE}, mtp={MTP_TOKENS})"
+    )
+    return ct_spawn_marked("service", SERVER_ARGS, env=VLLM_ENV, cwd=str(NL_WORK))
+
+PROCS["service"] = (start_service(), start_service)
+'''.replace(
+    "__ASGI_COMMON_SOURCE__", repr((ROOT / "templates/colab_asgi_common.py").read_text())
+).replace(
+    "__NEMOTRON_LIGHTNING_MW_SOURCE__", repr((ROOT / "templates/nemotron_lightning_middleware.py").read_text())
+)
+
+NEMOTRON_LIGHTNING_KEEPALIVE = r'''# @title 5. Ready + keep-alive -- wait for vLLM load, warmup reasoning/non-thinking chat, verify auth, supervise
+if not globals().get("NEMOTRON_LIGHTNING_SETUP_OK") or "service" not in PROCS:
+    raise RuntimeError("Nemotron-3.5-Lightning service did not start because an earlier notebook cell failed.")
+
+BROWSER_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36"
+
+def http_json(url, key=None, payload=None, timeout=30):
+    headers = {"User-Agent": BROWSER_UA}
+    if key is not None:
+        headers["Authorization"] = "Bearer " + key
+    data = None
+    if payload is not None:
+        headers["Content-Type"] = "application/json"
+        data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(url, headers=headers, data=data)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            return resp.status, (json.loads(raw) if raw.strip().startswith(("{", "[")) else {})
+    except urllib.error.HTTPError as err:
+        return err.code, {}
+
+def auth_check(base, key):
+    for candidate, expected in ((None, 401), ("invalid-token-probe", 401), (key, 200)):
+        code, data = http_json(base + "/v1/models", candidate)
+        if code != expected:
+            raise RuntimeError(f"Auth test failed on {base}/v1/models: expected {expected}, got {code}")
+        if expected == 200:
+            ids = {m.get("id") for m in (data.get("data") or []) if isinstance(m, dict)}
+            for required_id in (MODEL_REPO, MODEL_ALIAS):
+                if required_id and required_id not in ids:
+                    raise RuntimeError(f"Expected model {required_id!r} in /v1/models, got {sorted(ids)}")
+    for path, body in (
+        ("/health", None),
+        ("/v1/chat/completions", {"model": MODEL_ALIAS, "messages": [{"role": "user", "content": "hi"}], "max_tokens": 8}),
+    ):
+        unauth_code, _ = http_json(base + path, None, body)
+        if unauth_code != 401:
+            raise RuntimeError(f"Fail-closed auth check failed on {base}{path}: expected 401, got {unauth_code}")
+
+LOCAL_BASE = f"http://127.0.0.1:{SERVICE_PORT}"
+deadline = time.monotonic() + 2400
+last_notice = 0
+while time.monotonic() < deadline:
+    proc = PROCS["service"][0]
+    if proc.poll() is not None:
+        raise RuntimeError("vLLM exited during startup:\n" + ct_tail("service", 60))
+    try:
+        code, _ = http_json(LOCAL_BASE + "/health", API_TOKEN, timeout=10)
+        if code == 200:
+            break
+    except Exception:
+        pass
+    if time.monotonic() - last_notice >= 30:
+        last_line = (ct_tail("service", 3).strip().splitlines() or ["starting..."])[-1]
+        nllog(f"Waiting for vLLM Nemotron-3.5-Lightning startup | GPU: {ct_gpu_stat()} | {last_line[:110]}")
+        last_notice = time.monotonic()
+    time.sleep(5)
+else:
+    raise RuntimeError("Timed out waiting for vLLM Nemotron-3.5-Lightning server to become ready:\n" + ct_tail("service", 60))
+
+auth_check(LOCAL_BASE, API_TOKEN)
+
+# Warmup 1: non-thinking direct reply
+c_direct, d_direct = http_json(
+    LOCAL_BASE + "/v1/chat/completions",
+    API_TOKEN,
+    {
+        "model": MODEL_ALIAS,
+        "messages": [{"role": "user", "content": "What is 2+2? Reply with the number only."}],
+        "max_tokens": 32,
+        "temperature": 1.0,
+        "top_p": 0.95,
+        "chat_template_kwargs": {"enable_thinking": False},
+    },
+    timeout=300,
+)
+if c_direct != 200:
+    raise RuntimeError(f"Warmup direct chat failed: HTTP {c_direct} {d_direct}")
+nllog(f"Warmup direct chat OK: {((d_direct.get('choices') or [{}])[0].get('message') or {}).get('content', '')!r}")
+
+# Warmup 2: reasoning enabled
+c_think, d_think = http_json(
+    LOCAL_BASE + "/v1/chat/completions",
+    API_TOKEN,
+    {
+        "model": MODEL_ALIAS,
+        "messages": [{"role": "user", "content": "Solve 17 * 19 concisely."}],
+        "max_tokens": 128,
+        "temperature": 1.0,
+        "top_p": 0.95,
+        "chat_template_kwargs": {"enable_thinking": True},
+    },
+    timeout=300,
+)
+if c_think != 200:
+    raise RuntimeError(f"Warmup thinking chat failed: HTTP {c_think} {d_think}")
+nllog("Warmup thinking chat OK")
+
+for _local_c in CACHE_DIRS.values():
+    try:
+        save_cache(_local_c, CACHE_ARCHIVES, CACHE_KEY, nllog)
+    except (OSError, ValueError) as err:
+        nllog(f"Cache archive save warning ({_local_c.name}): {err}")
+
+c_info, _ = http_json(LOCAL_BASE + "/api/ct/info", API_TOKEN, timeout=15)
+if c_info != 200:
+    raise RuntimeError(f"Local /api/ct/info check failed: HTTP {c_info}")
+
+ct_public_gate(
+    PUBLIC_URL,
+    lambda: http_json(PUBLIC_URL + "/v1/models", API_TOKEN, timeout=15)[0],
+    lambda: auth_check(PUBLIC_URL, API_TOKEN),
+    nllog,
+    timeout=120,
+    interval=8,
+)
+nllog(f"Public endpoint verified: {PUBLIC_URL}/v1/models & /v1/chat/completions & /v1/messages")
+
+print(f"{SERVICE} is up: {PUBLIC_URL}")
+print("CT_READY", flush=True)
+
+ct_watchdog(
+    lambda: http_json(LOCAL_BASE + "/health", API_TOKEN, timeout=10)[0] == 200,
+    start_service,
+    nllog,
+    dead_markers=(),
+    heartbeat=lambda up: nllog(f"heartbeat | up={up}s | GPU: {ct_gpu_stat()}"),
+)
+'''
+
+# ---------------------------------------------------------------------------
 # IndexTTS-2.5 (L4 GPU / vLLM-Omni 2-stage zero-shot voice cloning & emotion TTS)
 # ---------------------------------------------------------------------------
 
@@ -7225,6 +8438,30 @@ if __name__ == "__main__":
                    "and direct Google Drive audio batch/single transcription endpoints.",
                    NEMOTRON_TRANSCRIBE_CFG, NEMOTRON_TRANSCRIBE_SETUP, NEMOTRON_TRANSCRIBE_SERVICE,
                    keepalive=NEMOTRON_TRANSCRIBE_KEEPALIVE))
+    write(ROOT / "src/colabllm/services/nemotron-embed.ipynb",
+          notebook("NVIDIA Nemotron-3-Embed-1B-BF16 (L4 / vLLM OpenAI /v1/embeddings + Cohere /v2/embed)",
+                   "Serves `nvidia/Nemotron-3-Embed-1B-BF16` (1.14B bidirectional Ministral3 encoder, 2048-dim "
+                   "L2-normalized embeddings with Matryoshka dynamic slicing, 32768 sequence length, 34 languages) "
+                   "on a Colab L4 GPU via `vllm==0.25.0`, exposing Bearer-authenticated OpenAI `/v1/embeddings` "
+                   "and Cohere-compatible `/v2/embed` endpoints.",
+                   NEMOTRON_EMBED_CFG, NEMOTRON_EMBED_SETUP, NEMOTRON_EMBED_SERVICE,
+                   keepalive=NEMOTRON_EMBED_KEEPALIVE))
+    write(ROOT / "src/colabllm/services/nemotron-rerank.ipynb",
+          notebook("NVIDIA Nemotron-3.5-Rerank-8B-BF16 (A100 / vLLM 0.32.0 Multimodal Reranker)",
+                   "Serves `nvidia/Nemotron-3.5-Rerank-8B-BF16` (8.38B Pixtral + bidirectional Ministral3 multimodal "
+                   "cross-encoder reranker, text/image/multimodal docs, 32768 context) on a Colab A100 GPU via "
+                   "`vllm==0.32.0` + `transformers==5.19.0`, exposing Bearer-authenticated Cohere-compatible "
+                   "`/v1/rerank` (backed by structured `/classify`) and native `/classify`.",
+                   NEMOTRON_RERANK_CFG, NEMOTRON_RERANK_SETUP, NEMOTRON_RERANK_SERVICE,
+                   keepalive=NEMOTRON_RERANK_KEEPALIVE))
+    write(ROOT / "src/colabllm/services/nemotron-lightning.ipynb",
+          notebook("NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16 (G4 / vLLM 0.27.1 + fastokens)",
+                   "Serves `nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16` (30B total / 3B active hybrid "
+                   "Mamba-2 + MoE + Attention LLM, 262144 context, `nemotron_v3` reasoning parser, "
+                   "`qwen3_coder` tool calling) on a Colab G4 GPU via `vllm==0.27.1` + `fastokens`, exposing "
+                   "Bearer / x-api-key authenticated OpenAI `/v1/*` and Anthropic `/v1/messages` endpoints.",
+                   NEMOTRON_LIGHTNING_CFG, NEMOTRON_LIGHTNING_SETUP, NEMOTRON_LIGHTNING_SERVICE,
+                   keepalive=NEMOTRON_LIGHTNING_KEEPALIVE))
     write(ROOT / "src/colabllm/services/indextts.ipynb",
           notebook("IndexTTS-2.5 (L4 / vLLM-Omni 2-Stage Zero-Shot Voice Cloning & Emotion TTS)",
                    "Serves `IndexTeam/IndexTTS-2.5` on a Colab L4 GPU via `vllm serve --omni` (Stage 0 Talker + "

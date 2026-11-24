@@ -154,9 +154,33 @@ class RepoHygieneTest(unittest.TestCase):
         self.assertEqual(fc.SERVICE.env, fc_baseline)
         self.assertEqual(fc.SERVICE.high_mem, fc_hm)
 
+        ne = load_service("nemotron-embed")
+        ne_baseline = dict(ne.SERVICE.env)
+        ne.prepare_up(types.SimpleNamespace(up_CT_NEMOTRON_EMBED_QUANTIZATION="fp8", up_CT_NEMOTRON_EMBED_MAX_NUM_SEQS=128))
+        self.assertEqual(ne.SERVICE.env["CT_NEMOTRON_EMBED_QUANTIZATION"], "fp8")
+        self.assertEqual(ne.SERVICE.env["CT_NEMOTRON_EMBED_MAX_NUM_SEQS"], "128")
+        ne.prepare_up(types.SimpleNamespace())
+        self.assertEqual(ne.SERVICE.env, ne_baseline)
+
+        nr = load_service("nemotron-rerank")
+        nr_baseline = dict(nr.SERVICE.env)
+        nr.prepare_up(types.SimpleNamespace(up_CT_NEMOTRON_RERANK_MAX_NUM_SEQS=8))
+        self.assertEqual(nr.SERVICE.env["CT_NEMOTRON_RERANK_MAX_NUM_SEQS"], "8")
+        nr.prepare_up(types.SimpleNamespace())
+        self.assertEqual(nr.SERVICE.env, nr_baseline)
+
+        nl = load_service("nemotron-lightning")
+        nl_baseline = dict(nl.SERVICE.env)
+        nl.prepare_up(types.SimpleNamespace(up_CT_NEMOTRON_LIGHTNING_MAX_MODEL_LEN=131072, up_CT_NEMOTRON_LIGHTNING_MTP=4))
+        self.assertEqual(nl.SERVICE.env["CT_NEMOTRON_LIGHTNING_MAX_MODEL_LEN"], "131072")
+        self.assertEqual(nl.SERVICE.env["CT_NEMOTRON_LIGHTNING_MTP"], "4")
+        nl.prepare_up(types.SimpleNamespace())
+        self.assertEqual(nl.SERVICE.env, nl_baseline)
+
     def test_service_default_hostnames_are_short_aliases(self):
         for name in (
             "qwen-flash", "deepseek-coder", "nemotron-transcribe",
+            "nemotron-embed", "nemotron-rerank", "nemotron-lightning",
             "indextts", "qwen3-tts", "drama3", "tangoflux", "minimax-h3-image",
             "r2-migrate", "firecrawl-local", "oxr",
         ):

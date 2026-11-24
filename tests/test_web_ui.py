@@ -330,6 +330,7 @@ class IntrospectionTest(unittest.TestCase):
         self.assertIsNone(catalog['r2-migrate']['gpu'])
         self.assertFalse(catalog['ollama']['has_web_ui'])
         self.assertTrue(catalog['ollama']['chat_compatible'])
+        self.assertTrue(catalog['nemotron-lightning']['chat_compatible'])
 
         valid_surfaces = set(api_catalog.SURFACE_IDS)
         for name, svc_meta in catalog.items():
@@ -346,7 +347,8 @@ class IntrospectionTest(unittest.TestCase):
         for oai_svc in (
             'qwen-flash', 'deepseek-coder', 'deepseek-qwen-9b', 'ollama',
             'flux-klein', 'qwen-image', 'minimax-h3-image',
-            'qwen3-tts', 'indextts', 'drama3', 'tangoflux', 'nemotron-transcribe',
+            'qwen3-tts', 'indextts', 'drama3', 'tangoflux',
+            'nemotron-transcribe', 'nemotron-embed', 'nemotron-rerank', 'nemotron-lightning',
         ):
             self.assertTrue(catalog[oai_svc]['openai_compatible'], f'{oai_svc} should be openai_compatible')
 
@@ -361,6 +363,19 @@ class IntrospectionTest(unittest.TestCase):
         nemotron_profile = catalog['nemotron-transcribe']['api_profile']
         self.assertTrue(nemotron_profile['features']['salm_chat_audio'])
         self.assertEqual(nemotron_profile['primary_surface'], 'transcribe')
+
+        embed_profile = catalog['nemotron-embed']['api_profile']
+        self.assertEqual(embed_profile['primary_surface'], 'embeddings')
+        self.assertTrue(embed_profile['features']['embeddings'])
+        self.assertEqual(embed_profile['features']['embedding_dim'], 2048)
+
+        rerank_profile = catalog['nemotron-rerank']['api_profile']
+        self.assertTrue(rerank_profile['features']['rerank'])
+        self.assertTrue(rerank_profile['features']['multimodal_rerank'])
+
+        lightning_profile = catalog['nemotron-lightning']['api_profile']
+        self.assertEqual(lightning_profile['primary_surface'], 'chat')
+        self.assertTrue(lightning_profile['features']['anthropic_messages'])
 
     def test_auto_discovery_for_future_openai_and_custom_runtimes(self):
         oai_profile = api_catalog.build_api_profile(

@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+### 新增
+
+- **NVIDIA Nemotron-3-Embed-1B-BF16 向量嵌入运行时（`nemotron-embed`）**：默认 **L4**（24 GiB，BF16，支持可选 `--quantization fp8`），通过 `vllm==0.25.0` 与 `templates/nemotron_embed_middleware.py`（全路由 fail-closed Bearer Token 鉴权 + 可选 `/v1/embeddings` `input_type`/`prompt_name` 自动前缀补全）同时提供标准 OpenAI 兼容接口（`GET /v1/models`、`POST /v1/embeddings`，2048 维与 Matryoshka `dimensions` 动态降维）及 Cohere 兼容检索接口（`POST /v2/embed`）；支持规范模型名与短别名 `nemotron-embed`、32K 上下文、编译器缓存归档至 Drive、`models`/`embed`/`similarity` CLI 子命令、`colabllm gateway` 聚合路由、`colabllm web` Embeddings Studio 面板及文档/用户技能同步。
+- **NVIDIA Nemotron-3.5-Rerank-8B-BF16 多模态重排序运行时（`nemotron-rerank`）**：默认 **A100**（BF16，32K 上下文），通过 `vllm==0.32.0` + `transformers==5.19.0` 与 `templates/nemotron_rerank_middleware.py` 提供全路由 fail-closed Bearer 鉴权、Cohere 兼容 `POST /v1/rerank`（安全并发适配至多模态 `POST /classify`）与 `models`/`rerank`/`classify` CLI，支持文本、图像与图文混合候选文档。
+- **NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16 混合架构推理运行时（`nemotron-lightning`）**：默认 **G4**（96 GB Blackwell，256K 上下文，`float16` Mamba-2 SSM 缓存），通过 `vllm==0.27.1` + `fastokens` 启用 `nemotron_v3` 推理与 `qwen3_coder` 工具调用解析，经 `templates/nemotron_lightning_middleware.py` 暴露 Bearer / `x-api-key` 鉴权的 OpenAI `/v1/*` 与 Anthropic `/v1/messages` 接口及 `models`/`chat` CLI，并接入 `colabllm gateway` 与 `colabllm web`。
+
 ## [1.3.0] - 2026-11-23
 
 ### 新增

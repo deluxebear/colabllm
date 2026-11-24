@@ -1,8 +1,8 @@
 ---
 name: colabllm
 description: >-
-  Use installed colabllm runtimes on Google Colab for LLM inference, PDF/image OCR and
-  SoMark-compatible document parsing (OXR),
+  Use installed colabllm runtimes on Google Colab for LLM inference, dense text embeddings,
+  multimodal document reranking, PDF/image OCR and SoMark-compatible document parsing (OXR),
   speech transcription, speech synthesis, voice cloning, sound-effect/audio generation,
   image generation, multi-reference image editing, avatar/video generation, ComfyUI,
   Unsloth Studio and Cloudflare R2 to Google Drive migration. Use when the user asks
@@ -40,6 +40,9 @@ such as Torch, CUDA and NumPy are unnecessary; computation occurs in Colab.
 | Qwen3.8-Flash-Next LLM / vision (1M context on G4) | `qwen-flash` | [Qwen Flash](references/qwen-flash.md) |
 | DeepSeek-V4.1-Flash Coder (auto max context up to 1M + vision) | `deepseek-coder` | [DeepSeek Coder](references/deepseek-coder.md) |
 | DeepSeek-V4-Pro Qwen3.5-9B reasoning / vision (256K on L4/T4) | `deepseek-qwen-9b` | [DeepSeek-Qwen-9B](references/deepseek-qwen-9b.md) |
+| Nemotron-3-Embed-1B-BF16 text embeddings & retrieval (`/v1/embeddings` + `/v2/embed` on L4) | `nemotron-embed` | [Nemotron-3-Embed](references/nemotron-embed.md) |
+| Nemotron-3.5-Rerank-8B-BF16 multimodal reranking (`/v1/rerank` + `/classify` on A100) | `nemotron-rerank` | [Nemotron-3.5-Rerank](references/nemotron-rerank.md) |
+| Nemotron-3.5-Lightning-30B-A3B-BF16 reasoning & tool-calling LLM (256K on G4) | `nemotron-lightning` | [Nemotron-3.5-Lightning](references/nemotron-lightning.md) |
 | Ollama models, OpenAI/Anthropic/native APIs & tuning | `ollama` | [Ollama](references/ollama.md) |
 | PDF/image files or directories to Markdown | `unlimited-ocr` | [Unlimited-OCR](references/unlimited-ocr.md) |
 | SoMark-compatible PDF/image parsing (Markdown/JSON, layout, `/demo`) | `oxr` | [SoMark OXR](references/oxr.md) |

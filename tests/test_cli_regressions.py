@@ -41,7 +41,8 @@ class CliRegressionTest(unittest.TestCase):
     def test_public_help_lists_business_commands(self):
         expected = {'qwen3-tts': 'tts', 'indextts': 'tts', 'unlimited-ocr': 'ocr', 'oxr': 'parse',
                     'longcat-avatar': 'generate', 'openjutsu': 'swap', 'comfyui': 'pull-workflow',
-                    'nemotron-transcribe': 'transcribe'}
+                    'nemotron-transcribe': 'transcribe', 'nemotron-embed': 'embed',
+                    'nemotron-rerank': 'rerank', 'nemotron-lightning': 'chat'}
         with tempfile.TemporaryDirectory() as home:
             for service, command in expected.items():
                 with self.subTest(service=service):

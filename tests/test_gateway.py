@@ -509,6 +509,160 @@ class GatewayRoutingAndCatalogTests(GatewayTestMixin, unittest.TestCase):
             self.assertEqual(parse_slot_capacity(oll_spec, {"CT_OLLAMA_SERVER_ENV": '{"OLLAMA_NUM_PARALLEL": "-2"}'}), 1)
             self.assertEqual(parse_slot_capacity(oll_spec, {"CT_OLLAMA_SERVER_ENV": "not-json"}), 1)
 
+    def test_nemotron_embed_embeddings_routing_and_slot_capacity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+
+            def embed_handler(rec):
+                if rec["path"] == "/v1/models":
+                    return 200, {"Content-Type": "application/json"}, json.dumps({
+                        "object": "list",
+                        "data": [{"id": "nvidia/Nemotron-3-Embed-1B-BF16"}, {"id": "nemotron-embed"}],
+                    }).encode()
+                if rec["path"] == "/v1/embeddings":
+                    body = json.loads(rec["body"].decode())
+                    return 200, {"Content-Type": "application/json"}, json.dumps({
+                        "object": "list",
+                        "model": body["model"],
+                        "data": [{"object": "embedding", "index": 0, "embedding": [0.1, 0.2]}],
+                    }).encode()
+                return 404, {"Content-Type": "application/json"}, b'{"error":"not found"}'
+
+            _, emb_url = self.start_mock(embed_handler)
+            self.write_instance(home, "nemotron-embed", url=emb_url, env_map={"CT_NEMOTRON_EMBED_MAX_NUM_SEQS": "96"})
+
+            srv, port, token = self.start_gateway(home)
+            auth_h = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+
+            code_m, _, raw_m = self.http_req(port, "GET", "/v1/models", headers={"Authorization": f"Bearer {token}"})
+            self.assertEqual(code_m, 200)
+            ids = {m["id"] for m in json.loads(raw_m)["data"]}
+            self.assertIn("nemotron-embed@nemotron-embed", ids)
+            self.assertIn("nvidia/Nemotron-3-Embed-1B-BF16@nemotron-embed", ids)
+
+            code_e, _, raw_e = self.http_req(
+                port,
+                "POST",
+                "/v1/embeddings",
+                headers=auth_h,
+                body=json.dumps({"model": "nemotron-embed@nemotron-embed", "input": "hello"}).encode(),
+            )
+            self.assertEqual(code_e, 200)
+            self.assertEqual(json.loads(raw_e)["model"], "nemotron-embed@nemotron-embed")
+
+            # Unsupported route (/v1/chat/completions) and forbidden Drive field -> 404 / 403
+            self.assertEqual(
+                self.http_req(port, "POST", "/v1/chat/completions", headers=auth_h, body=json.dumps({"model": "nemotron-embed@nemotron-embed", "messages": []}).encode())[0],
+                404,
+            )
+            self.assertEqual(
+                self.http_req(port, "POST", "/v1/embeddings", headers=auth_h, body=json.dumps({"model": "nemotron-embed@nemotron-embed", "input": "hi", "save_to_drive": "out.json"}).encode())[0],
+                403,
+            )
+            emb_spec = GATEWAY_RUNTIME_SPECS["nemotron-embed"]
+            self.assertEqual(parse_slot_capacity(emb_spec, {"CT_NEMOTRON_EMBED_MAX_NUM_SEQS": "96"}), 96)
+            self.assertEqual(parse_slot_capacity(emb_spec, {}), 64)
+
+    def test_nemotron_rerank_and_lightning_routing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+
+            def rerank_handler(rec):
+                if rec["path"] == "/v1/models":
+                    return 200, {"Content-Type": "application/json"}, json.dumps({
+                        "object": "list",
+                        "data": [{"id": "nvidia/Nemotron-3.5-Rerank-8B-BF16"}, {"id": "nemotron-rerank"}],
+                    }).encode()
+                if rec["path"] == "/v1/rerank":
+                    body = json.loads(rec["body"].decode())
+                    return 200, {"Content-Type": "application/json"}, json.dumps({
+                        "id": "rerank-1",
+                        "model": body["model"],
+                        "results": [{"index": 0, "relevance_score": -1.5}],
+                    }).encode()
+                return 404, {"Content-Type": "application/json"}, b'{"error":"not found"}'
+
+            def lightning_handler(rec):
+                if rec["path"] == "/v1/models":
+                    return 200, {"Content-Type": "application/json"}, json.dumps({
+                        "object": "list",
+                        "data": [{"id": "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16"}, {"id": "nemotron-lightning"}],
+                    }).encode()
+                if rec["path"] in ("/v1/chat/completions", "/v1/messages"):
+                    body = json.loads(rec["body"].decode())
+                    return 200, {"Content-Type": "application/json"}, json.dumps({
+                        "id": "msg-1",
+                        "model": body["model"],
+                    }).encode()
+                return 404, {"Content-Type": "application/json"}, b'{"error":"not found"}'
+
+            _, rr_url = self.start_mock(rerank_handler)
+            _, nl_url = self.start_mock(lightning_handler)
+            self.write_instance(home, "nemotron-rerank", url=rr_url, env_map={"CT_NEMOTRON_RERANK_MAX_NUM_SEQS": "6"})
+            self.write_instance(home, "nemotron-lightning", url=nl_url, env_map={"CT_NEMOTRON_LIGHTNING_MAX_NUM_SEQS": "64"})
+
+            srv, port, token = self.start_gateway(home)
+            auth_h = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+
+            # Rerank /v1/rerank works, blocks external http:// image URLs (403)
+            c_rr, _, raw_rr = self.http_req(
+                port,
+                "POST",
+                "/v1/rerank",
+                headers=auth_h,
+                body=json.dumps({
+                    "model": "nemotron-rerank@nemotron-rerank",
+                    "query": "NeMo?",
+                    "documents": [{"text": "doc", "image": "data:image/png;base64,AAAA"}],
+                }).encode(),
+            )
+            self.assertEqual(c_rr, 200)
+            self.assertEqual(json.loads(raw_rr)["model"], "nemotron-rerank@nemotron-rerank")
+
+            c_rr_bad, _, _ = self.http_req(
+                port,
+                "POST",
+                "/v1/rerank",
+                headers=auth_h,
+                body=json.dumps({
+                    "model": "nemotron-rerank@nemotron-rerank",
+                    "query": "NeMo?",
+                    "documents": [{"image": "https://evil.example/img.png"}],
+                }).encode(),
+            )
+            self.assertEqual(c_rr_bad, 403)
+
+            # Lightning OpenAI & Anthropic routes work, stateless /v1/responses rejects previous_response_id
+            c_nl, _, raw_nl = self.http_req(
+                port,
+                "POST",
+                "/v1/messages",
+                headers=auth_h,
+                body=json.dumps({
+                    "model": "nemotron-lightning@nemotron-lightning",
+                    "max_tokens": 64,
+                    "messages": [{"role": "user", "content": "hi"}],
+                }).encode(),
+            )
+            self.assertEqual(c_nl, 200)
+            self.assertEqual(json.loads(raw_nl)["model"], "nemotron-lightning@nemotron-lightning")
+
+            c_prev, _, _ = self.http_req(
+                port,
+                "POST",
+                "/v1/responses",
+                headers=auth_h,
+                body=json.dumps({
+                    "model": "nemotron-lightning@nemotron-lightning",
+                    "previous_response_id": "resp_1",
+                    "input": "hi",
+                }).encode(),
+            )
+            self.assertEqual(c_prev, 400)
+
+            self.assertEqual(parse_slot_capacity(GATEWAY_RUNTIME_SPECS["nemotron-rerank"], {"CT_NEMOTRON_RERANK_MAX_NUM_SEQS": "6"}), 6)
+            self.assertEqual(parse_slot_capacity(GATEWAY_RUNTIME_SPECS["nemotron-lightning"], {"CT_NEMOTRON_LIGHTNING_MAX_NUM_SEQS": "64"}), 64)
+
 
 class GatewayTransportMultipartSecurityTests(GatewayTestMixin, unittest.TestCase):
     def test_expect_100_smuggling_size_limit_multipart_lossless_and_tool_exemptions(self):
