@@ -135,6 +135,19 @@ class RepoHygieneTest(unittest.TestCase):
         oxr.prepare_up(types.SimpleNamespace())
         self.assertEqual(oxr.SERVICE.env, oxr_baseline)
 
+        lp = load_service("liteparse")
+        lp_baseline = dict(lp.SERVICE.env)
+        lp.prepare_up(types.SimpleNamespace(
+            up_CT_LITEPARSE_MODEL="ocria-nano",
+            up_CT_LITEPARSE_MAX_NUM_SEQS="8",
+            up_no_office=True,
+        ))
+        self.assertEqual(lp.SERVICE.env["CT_LITEPARSE_MODEL"], "ocria-nano")
+        self.assertEqual(lp.SERVICE.env["CT_LITEPARSE_MAX_NUM_SEQS"], "8")
+        self.assertEqual(lp.SERVICE.env["CT_LITEPARSE_OFFICE"], "0")
+        lp.prepare_up(types.SimpleNamespace())
+        self.assertEqual(lp.SERVICE.env, lp_baseline)
+
         fc = load_service("firecrawl-local")
         fc_baseline = dict(fc.SERVICE.env)
         fc_hm = fc.SERVICE.high_mem
@@ -182,7 +195,7 @@ class RepoHygieneTest(unittest.TestCase):
             "qwen-flash", "deepseek-coder", "nemotron-transcribe",
             "nemotron-embed", "nemotron-rerank", "nemotron-lightning",
             "indextts", "qwen3-tts", "drama3", "tangoflux", "minimax-h3-image",
-            "r2-migrate", "firecrawl-local", "oxr",
+            "r2-migrate", "firecrawl-local", "oxr", "liteparse",
         ):
             alias = load_service(name).SERVICE.default_hostname
             self.assertTrue(alias and "." not in alias, (name, alias))

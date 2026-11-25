@@ -37,6 +37,8 @@ colabllm unlimited-ocr ocr ./documents -O ./results
 colabllm unlimited-ocr resume JOB_ID --wait
 colabllm oxr up                          # 默认 A100（SoMark OXR-1.0 文档解析，/demo 浏览器 UI）
 colabllm oxr parse ./document.pdf -O ./parsed
+colabllm liteparse up                    # 默认 A100（LiteParse + OCRia-1 / OCRia-nano-1 双模型文档解析，Web UI + API）
+colabllm liteparse parse ./document.pdf -O ./parsed
 colabllm qwen3-tts up -i 2
 colabllm comfyui up
 colabllm ollama up --dry-run
@@ -319,6 +321,7 @@ GitHub Actions 在 Linux/macOS、Python 3.12/3.13/3.14 上运行本地测试、�
 | **TangoFlux (44.1 kHz 立体声音效与文本生音频)** | `T4` | Bearer API Key (`builtin`) | `https://tangoflux.example.com` | [docs/tangoflux.md](https://github.com/deluxebear/colabllm/blob/master/docs/tangoflux.md) |
 | **Unlimited-OCR 2（Drive 批量识别 + Demo）** | `A100` | Caddy (Basic Auth + Bearer) | `https://unlimited-ocr.example.com` | [docs/unlimited-ocr.md](https://github.com/deluxebear/colabllm/blob/master/docs/unlimited-ocr.md) |
 | **SoMark OXR-1.0（SoMark 兼容文档解析 + Demo）** | `A100` | Caddy (Basic Auth + Bearer + SoMark 表单 `api_key`) | `https://oxr.example.com` | [docs/oxr.md](https://github.com/deluxebear/colabllm/blob/master/docs/oxr.md) |
+| **LiteParse（OCRia-1 + OCRia-nano-1 双模型解析 + Web UI）** | `A100` / `CPU` | Caddy (Basic Auth + Bearer) | `https://liteparse.example.com` | [docs/liteparse.md](https://github.com/deluxebear/colabllm/blob/master/docs/liteparse.md) |
 | **LongCat-Video-Avatar 1.5** | `G4` | Caddy (Basic Auth + Bearer) | `https://longcat-avatar.example.com` | [docs/longcat-avatar.md](https://github.com/deluxebear/colabllm/blob/master/docs/longcat-avatar.md) |
 | **LongCat-Video** | `G4` | Caddy (Basic Auth + Bearer) | `https://longcat-video.example.com` | [docs/longcat-video.md](https://github.com/deluxebear/colabllm/blob/master/docs/longcat-video.md) |
 | **Openjutsu (MiniMax H3 Video Studio)** | `G4` | Caddy (Basic Auth + Bearer) | `https://openjutsu.example.com` | [docs/openjutsu.md](https://github.com/deluxebear/colabllm/blob/master/docs/openjutsu.md) |

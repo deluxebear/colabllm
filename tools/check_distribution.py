@@ -180,6 +180,7 @@ def check(artifact):
             'openjutsu': ('check',),
             'unlimited-ocr': ('ocr', 'job', 'resume'),
             'oxr': ('parse',),
+            'liteparse': ('parse', 'compare', 'inspect', 'models'),
             'longcat-avatar': ('generate', 'job', 'download'),
             'nemotron-transcribe': ('transcribe', 'download', 'ls-drive'),
             'nemotron-embed': ('models', 'embed', 'similarity'),

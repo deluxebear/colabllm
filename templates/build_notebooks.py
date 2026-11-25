@@ -5056,6 +5056,412 @@ ct_watchdog(oxr_vllm_ready, start_vllm, olog, service_key="vllm", log_name="vllm
             heartbeat=oxr_heartbeat, heartbeat_interval=240)
 '''
 
+# --------------------------------------------------------------------------- liteparse (A100 default, LiteParse + OCRia-nano-1 CPU + OCRia-1 4B vLLM behind Caddy)
+LITEPARSE_CFG = dict(name="liteparse", service_port=8000, auth="caddy", public_port=18080,
+                     health_path="/health", ready_timeout=3600)
+
+LITEPARSE_SETUP = r'''# @title 1. Setup -- LiteParse 2.21.2 + OCRia-nano-1 (CPU) + OCRia-1 (4B vLLM 0.32.0) + LibreOffice on local SSD
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+LITEPARSE_VERSION = "2.21.2"
+OCRIA1_REPO = os.environ.get("CT_LITEPARSE_OCRIA1_REPO", "llamaindex/OCRia-1").strip()
+OCRIA1_REVISION = os.environ.get("CT_LITEPARSE_OCRIA1_REVISION", "489f5fa8f63858545368b9aff44256bbea6e46bc").strip()
+MODEL_MODE = (os.environ.get("CT_LITEPARSE_MODEL") or "both").strip().lower()
+if MODEL_MODE not in ("both", "ocria-1", "ocria-nano"):
+    raise RuntimeError(f"Unsupported CT_LITEPARSE_MODEL={MODEL_MODE!r}; expected both, ocria-1, or ocria-nano")
+INSTALL_OFFICE = os.environ.get("CT_LITEPARSE_OFFICE", "1").strip().lower() not in ("0", "false", "no", "off")
+
+VLLM_PORT = int(os.environ.get("CT_LITEPARSE_VLLM_PORT", "8090"))
+VLLM_URL = f"http://127.0.0.1:{VLLM_PORT}/v1"
+
+LP_WORK = Path("/content/liteparse")
+APP_VENV = LP_WORK / "app-venv"
+VLLM_VENV = LP_WORK / "vllm-venv"
+APP_PY = str(APP_VENV / "bin" / "python")
+VLLM_PY = str(VLLM_VENV / "bin" / "python")
+OCRIA1_MODEL = LP_WORK / "models" / "ocria-1"
+LITEPARSE_MODEL_DIR = LP_WORK / "models" / "liteparse"
+for _d in (LP_WORK, OCRIA1_MODEL.parent, LITEPARSE_MODEL_DIR):
+    _d.mkdir(parents=True, exist_ok=True)
+os.environ["LITEPARSE_MODEL_DIR"] = str(LITEPARSE_MODEL_DIR)
+
+def lplog(msg):
+    print(time.strftime("[%F %T] [liteparse] ") + msg, flush=True)
+
+_gpu_line = ct_gpu_stat("name,memory.total,compute_cap").splitlines()[0]
+if _gpu_line == "cpu/no-gpu":
+    if MODEL_MODE == "ocria-1":
+        raise RuntimeError("OCRia-1 requires an NVIDIA BF16 GPU (A100 / L4 / H100 / G4); got CPU runtime")
+    ENABLE_OCRIA1 = False
+    ENABLE_NANO = True
+    _gpu_name, _gpu_cc, GPU_TOTAL_GIB = "CPU", "0.0", 0.0
+    GPU_INFO_STR = "CPU only"
+    if MODEL_MODE == "both":
+        lplog("CPU runtime detected: falling back from model=both to model=ocria-nano")
+else:
+    _gpu_name, _gpu_mem, _gpu_cc = (x.strip() for x in _gpu_line.split(","))
+    GPU_TOTAL_GIB = float(_gpu_mem.split()[0]) / 1024.0
+    ENABLE_NANO = MODEL_MODE in ("both", "ocria-nano")
+    ENABLE_OCRIA1 = MODEL_MODE in ("both", "ocria-1")
+    if ENABLE_OCRIA1 and float(_gpu_cc) < 8.0:
+        raise RuntimeError(f"OCRia-1 BF16 requires compute capability >= 8.0 (A100/L4/H100/G4); {_gpu_name} is sm{_gpu_cc}")
+    GPU_INFO_STR = f"{_gpu_name} {GPU_TOTAL_GIB:.1f} GiB sm{_gpu_cc}"
+
+GPU_MEM_UTIL = float(os.environ.get("CT_LITEPARSE_GPU_MEM_UTIL") or "0.85")
+if not 0.2 <= GPU_MEM_UTIL <= 0.95:
+    raise RuntimeError(f"CT_LITEPARSE_GPU_MEM_UTIL must be within 0.2-0.95, got {GPU_MEM_UTIL}")
+MAX_NUM_SEQS = int(os.environ.get("CT_LITEPARSE_MAX_NUM_SEQS") or (8 if GPU_TOTAL_GIB < 32 else 16 if GPU_TOTAL_GIB < 64 else 32))
+MAX_MODEL_LEN = int(os.environ.get("CT_LITEPARSE_MAX_MODEL_LEN") or "32768")
+LP_CONCURRENCY = int(os.environ.get("CT_LITEPARSE_CONCURRENCY") or str(MAX_NUM_SEQS))
+LP_WORKERS = int(os.environ.get("CT_LITEPARSE_WORKERS") or "4")
+
+lplog(
+    f"Runtime: {GPU_INFO_STR} | mode={MODEL_MODE} (nano={ENABLE_NANO}, ocria1={ENABLE_OCRIA1}) "
+    f"office={INSTALL_OFFICE} max_num_seqs={MAX_NUM_SEQS} max_model_len={MAX_MODEL_LEN}"
+)
+
+(LP_WORK / "colab_cache.py").write_text(__LITEPARSE_CACHE_SOURCE__, encoding="utf-8")
+sys.path.insert(0, str(LP_WORK))
+from colab_cache import restore_cache, save_cache
+
+CACHE_KEY = f"liteparse-vllm0.32.0-tf5.19.0-py312-sm{_gpu_cc.replace('.', '')}"
+CACHE_ARCHIVES = Path(DATA_DIR) / "cache-archives"
+CACHE_DIRS = {name: LP_WORK / name for name in ("vllm-cache", "triton-cache", "flashinfer-cache", "inductor-cache")}
+CACHE_ENV = {
+    "VLLM_CACHE_ROOT": str(CACHE_DIRS["vllm-cache"]),
+    "TRITON_CACHE_DIR": str(CACHE_DIRS["triton-cache"]),
+    "FLASHINFER_WORKSPACE_BASE": str(CACHE_DIRS["flashinfer-cache"]),
+    "TORCHINDUCTOR_CACHE_DIR": str(CACHE_DIRS["inductor-cache"]),
+}
+if ENABLE_OCRIA1:
+    for _local in CACHE_DIRS.values():
+        try:
+            restore_cache(_local, Path(DATA_DIR) / _local.name, CACHE_ARCHIVES, CACHE_KEY, lplog)
+        except (OSError, ValueError) as err:
+            lplog(f"Cache restore warning ({_local.name}): {err}; continuing")
+
+if not shutil.which("uv"):
+    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-U", "uv"], check=True)
+UV = shutil.which("uv") or "uv"
+
+def run_logged(cmd, log_path, env=None, cwd=None):
+    with open(log_path, "a", encoding="utf-8") as f:
+        f.write(f"\n$ {' '.join(str(x) for x in cmd)}\n")
+        f.flush()
+        res = subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT, env=env, cwd=cwd, text=True)
+    if res.returncode != 0:
+        tail = "".join(open(log_path, errors="replace").readlines()[-45:])
+        raise RuntimeError(f"Command failed ({res.returncode}): {' '.join(str(x) for x in cmd[:5])}\n{tail}")
+
+def _venv_ready(venv, signature, probe):
+    marker = venv / ".ct_lp_ready"
+    py = venv / "bin" / "python"
+    if marker.is_file() and marker.read_text() == signature and py.is_file():
+        return subprocess.run([str(py), "-c", probe], capture_output=True, timeout=300).returncode == 0
+    return False
+
+def prepare_office():
+    if not INSTALL_OFFICE:
+        lplog("Office conversion disabled (CT_LITEPARSE_OFFICE=0)")
+        return
+    if shutil.which("soffice"):
+        lplog("Reusing existing LibreOffice installation")
+        return
+    log_path = LP_WORK / "office-apt.log"
+    lplog(f"Installing LibreOffice for Office document conversion (log: {log_path})")
+    env = {**os.environ, "DEBIAN_FRONTEND": "noninteractive"}
+    run_logged(["apt-get", "update", "-qq"], log_path, env=env)
+    run_logged([
+        "apt-get", "install", "-y", "-qq", "--no-install-recommends",
+        "libreoffice-core", "libreoffice-writer", "libreoffice-calc", "libreoffice-impress",
+        "fonts-dejavu-core", "fonts-noto-cjk",
+    ], log_path, env=env)
+    lplog("LibreOffice installed")
+
+def _nano_models_complete():
+    return any(LITEPARSE_MODEL_DIR.rglob("det.onnx")) and any(LITEPARSE_MODEL_DIR.rglob("tablenet.onnx"))
+
+def prepare_app_env():
+    sig = f"liteparse=={LITEPARSE_VERSION} pillow py3.12\n"
+    if not _venv_ready(APP_VENV, sig, "import liteparse, PIL"):
+        log_path = LP_WORK / "app-env.log"
+        lplog(f"Installing liteparse=={LITEPARSE_VERSION} + pillow (log: {log_path})")
+        run_logged([UV, "venv", "--python", "3.12", "--clear", str(APP_VENV)], log_path)
+        run_logged([UV, "pip", "install", "--python", APP_PY, f"liteparse=={LITEPARSE_VERSION}", "pillow"], log_path)
+        (APP_VENV / ".ct_lp_ready").write_text(sig)
+    else:
+        lplog("Reusing LiteParse app virtualenv")
+    if ENABLE_NANO:
+        if _nano_models_complete():
+            lplog(f"Reusing ocria-nano ONNX weights in {LITEPARSE_MODEL_DIR}")
+        else:
+            log_path = LP_WORK / "nano-pull.log"
+            lplog(f"Pulling ocria-nano weights + ONNX Runtime -> {LITEPARSE_MODEL_DIR}")
+            env = {**os.environ, "LITEPARSE_MODEL_DIR": str(LITEPARSE_MODEL_DIR)}
+            run_logged([str(APP_VENV / "bin" / "lit"), "models", "pull", "ocria-nano"], log_path, env=env)
+            lplog("ocria-nano models ready")
+
+def prepare_vllm_env():
+    if not ENABLE_OCRIA1:
+        return
+    sig = "vllm==0.32.0 transformers==5.19.0 pillow py3.12\n"
+    if _venv_ready(VLLM_VENV, sig, "import vllm, transformers"):
+        lplog("Reusing vLLM 0.32.0 + Transformers 5.19.0 virtualenv")
+        return
+    log_path = LP_WORK / "vllm-env.log"
+    lplog(f"Installing vllm==0.32.0 transformers==5.19.0 pillow (log: {log_path})")
+    run_logged([UV, "venv", "--python", "3.12", "--seed", "--clear", str(VLLM_VENV)], log_path)
+    run_logged([UV, "pip", "install", "--python", VLLM_PY, "vllm==0.32.0", "transformers==5.19.0", "pillow"], log_path)
+    (VLLM_VENV / ".ct_lp_ready").write_text(sig)
+    lplog("vLLM environment ready")
+
+OCRIA1_REQUIRED = ("config.json", "model.safetensors", "tokenizer.json", "chat_template.jinja", "processor_config.json", "prompt.txt")
+
+def _ocria1_complete():
+    for rel in OCRIA1_REQUIRED:
+        path = OCRIA1_MODEL / rel
+        if not path.is_file() or path.stat().st_size == 0:
+            return False
+        with path.open("rb") as handle:
+            if handle.read(64).startswith(b"version https://git-lfs"):
+                return False
+    return (OCRIA1_MODEL / "model.safetensors").stat().st_size > 8_000_000_000
+
+def prepare_ocria1_model():
+    if not ENABLE_OCRIA1:
+        return
+    marker = OCRIA1_MODEL / ".ct_model_ready"
+    if marker.is_file() and marker.read_text().strip() == OCRIA1_REVISION and _ocria1_complete():
+        lplog(f"Reusing local SSD OCRia-1 weights {OCRIA1_MODEL}")
+        return
+    log_path = LP_WORK / "model-download.log"
+    lplog(f"Downloading {OCRIA1_REPO}@{OCRIA1_REVISION[:12]} -> {OCRIA1_MODEL} (log: {log_path})")
+    env = {**os.environ, "HF_XET_CHUNK_CACHE_SIZE_BYTES": "0", "HF_HUB_ENABLE_HF_TRANSFER": "0"}
+    script = (
+        "import sys; from huggingface_hub import snapshot_download; "
+        "snapshot_download(repo_id=sys.argv[1], revision=sys.argv[2], local_dir=sys.argv[3], max_workers=8, "
+        "ignore_patterns=['assets/*', '.eval_results/*', 'fast_layout_models/*', 'parse_rl_utils/*', "
+        "'ocria_grounding/*', 'examples/*', 'tests/*'])"
+    )
+    try:
+        run_logged([UV, "run", "--no-project", "--python", "3.12", "--with", "huggingface_hub[hf_xet]>=0.34",
+                    "python", "-c", script, OCRIA1_REPO, OCRIA1_REVISION, str(OCRIA1_MODEL)], log_path, env=env)
+    finally:
+        for p in ("/root/.cache/huggingface/xet", str(OCRIA1_MODEL / ".cache")):
+            shutil.rmtree(p, ignore_errors=True)
+    if not _ocria1_complete():
+        raise RuntimeError(f"OCRia-1 download incomplete in {OCRIA1_MODEL}")
+    marker.write_text(OCRIA1_REVISION + "\n")
+    lplog("OCRia-1 weights ready on local SSD")
+
+with ThreadPoolExecutor(max_workers=4) as pool:
+    tasks = {
+        "office": pool.submit(prepare_office),
+        "app": pool.submit(prepare_app_env),
+    }
+    if ENABLE_OCRIA1:
+        tasks["vllm"] = pool.submit(prepare_vllm_env)
+        tasks["model"] = pool.submit(prepare_ocria1_model)
+    while not all(job.done() for job in tasks.values()):
+        for job in tasks.values():
+            if job.done() and job.exception():
+                raise job.exception()
+        lplog("Setup heartbeat | " + " ".join(f"{n}={'done' if j.done() else 'running'}" for n, j in tasks.items())
+              + f" | free_ssd={shutil.disk_usage('/content').free / 1e9:.1f} GB")
+        time.sleep(30)
+    for job in tasks.values():
+        job.result()
+
+OFFICE_AVAILABLE = bool(shutil.which("soffice"))
+lplog(f"Setup complete: app={APP_VENV} ocria1={ENABLE_OCRIA1} nano={ENABLE_NANO} office={OFFICE_AVAILABLE}")
+'''.replace("__LITEPARSE_CACHE_SOURCE__", repr((ROOT / "templates/colab_cache.py").read_text()))
+
+LITEPARSE_SERVICE = r'''# @title 2. Service -- vLLM OCRia-1 (:8090, when enabled) + LiteParse Web UI & API (:8000, 127.0.0.1)
+(LP_WORK / "liteparse_ui.py").write_text(__LITEPARSE_UI_SOURCE__, encoding="utf-8")
+(LP_WORK / "liteparse_app.py").write_text(__LITEPARSE_APP_SOURCE__, encoding="utf-8")
+
+def start_vllm():
+    return ct_spawn_marked(
+        "vllm",
+        [
+            str(VLLM_VENV / "bin" / "vllm"), "serve", str(OCRIA1_MODEL),
+            "--served-model-name", "ocria-1",
+            "--host", "127.0.0.1", "--port", str(VLLM_PORT),
+            "--dtype", "bfloat16",
+            "--max-model-len", str(MAX_MODEL_LEN),
+            "--gpu-memory-utilization", str(GPU_MEM_UTIL),
+            "--max-num-seqs", str(MAX_NUM_SEQS),
+            "--limit-mm-per-prompt", '{"image": 1}',
+        ],
+        cwd=str(LP_WORK),
+        env={
+            **CACHE_ENV,
+            "CUDA_HOME": "/usr/local/cuda",
+            "PATH": f"{VLLM_VENV / 'bin'}:/usr/local/cuda/bin:{os.environ.get('PATH', '')}",
+        },
+    )
+
+def start_service():
+    return ct_spawn_marked(
+        "service",
+        [APP_PY, str(LP_WORK / "liteparse_app.py")],
+        cwd=str(LP_WORK),
+        env={
+            "CT_LITEPARSE_HOST": "127.0.0.1",
+            "CT_SERVICE_PORT": str(SERVICE_PORT),
+            "CT_DATA_DIR": str(DATA_DIR),
+            "CT_DRIVE_ROOT": "/content/drive/MyDrive",
+            "LITEPARSE_MODEL_DIR": str(LITEPARSE_MODEL_DIR),
+            "CT_LITEPARSE_ENABLE_NANO": "1" if ENABLE_NANO else "0",
+            "CT_LITEPARSE_ENABLE_OCRIA1": "1" if ENABLE_OCRIA1 else "0",
+            "CT_LITEPARSE_VLLM_URL": VLLM_URL,
+            "CT_LITEPARSE_VLLM_MODEL": "ocria-1",
+            "CT_LITEPARSE_PROMPT_FILE": str(OCRIA1_MODEL / "prompt.txt"),
+            "CT_LITEPARSE_CONCURRENCY": str(LP_CONCURRENCY),
+            "CT_LITEPARSE_WORKERS": str(LP_WORKERS),
+            "CT_LITEPARSE_OFFICE": "1" if OFFICE_AVAILABLE else "0",
+            "CT_LITEPARSE_GPU_INFO": GPU_INFO_STR,
+        },
+    )
+
+for _name in ("service", "vllm"):
+    ct_stop_marked_proc(_name, timeout=30)
+if ENABLE_OCRIA1:
+    PROCS["vllm"] = (start_vllm(), start_vllm)
+PROCS["service"] = (start_service(), start_service)
+lplog(f"Processes launched (vllm={ENABLE_OCRIA1}, service=:{SERVICE_PORT})")
+'''.replace("__LITEPARSE_UI_SOURCE__", repr((ROOT / "templates/liteparse_ui.py").read_text())
+).replace("__LITEPARSE_APP_SOURCE__", repr((ROOT / "templates/liteparse_app.py").read_text()))
+
+LITEPARSE_KEEPALIVE = r'''# @title 5. Ready + keep-alive -- health check, real parse warmup, auth checks, then watchdog
+import uuid
+LOCAL = f"http://127.0.0.1:{SERVICE_PORT}"
+CADDY_LOCAL = f"http://127.0.0.1:{PUBLIC_PORT}"
+UA = "Mozilla/5.0 (X11; Linux x86_64) colabllm-liteparse"
+
+def lp_http(url, *, method="GET", headers=None, body=None, timeout=30):
+    req = urllib.request.Request(url, data=body, method=method, headers={"User-Agent": UA, **(headers or {})})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, resp.read()
+    except urllib.error.HTTPError as err:
+        return err.code, err.read()
+
+def lp_form(fields, files=()):
+    boundary = "----ctlp" + uuid.uuid4().hex
+    parts = []
+    for key, value in fields:
+        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode())
+    for key, name, ctype, data in files:
+        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"; filename="{name}"\r\n'
+                     f'Content-Type: {ctype}\r\n\r\n'.encode() + data + b"\r\n")
+    parts.append(f"--{boundary}--\r\n".encode())
+    return b"".join(parts), {"Content-Type": f"multipart/form-data; boundary={boundary}"}
+
+def lp_vllm_ready():
+    try:
+        code, raw = lp_http(VLLM_URL + "/models", timeout=10)
+        return code == 200 and any(m.get("id") == "ocria-1" for m in json.loads(raw).get("data") or ())
+    except Exception:
+        return False
+
+def lp_health(base=LOCAL, headers=None):
+    code, raw = lp_http(base + "/health", headers=headers, timeout=15)
+    return code, (json.loads(raw) if raw[:1] == b"{" else {})
+
+deadline = time.monotonic() + (2400 if ENABLE_OCRIA1 else 300)
+last_notice = 0
+watched_procs = ("vllm", "service") if ENABLE_OCRIA1 else ("service",)
+while True:
+    for _name in watched_procs:
+        if PROCS[_name][0].poll() is not None:
+            raise RuntimeError(f"{_name} exited during startup:\n" + ct_tail(_name, 80))
+    try:
+        code, info = lp_health()
+        if code == 200 and info.get("ok"):
+            break
+    except Exception:
+        info = {}
+    if time.monotonic() > deadline:
+        tail = ct_tail("vllm", 60) if ENABLE_OCRIA1 else ""
+        raise RuntimeError("LiteParse stack not ready before timeout:\n" + tail + ct_tail("service", 40))
+    if time.monotonic() - last_notice >= 30:
+        hint = (ct_tail("vllm", 3).strip().splitlines() or ["starting..."])[-1] if ENABLE_OCRIA1 else "starting..."
+        lplog(f"Waiting for LiteParse stack | {GPU_INFO_STR} | {hint[:110]}")
+        last_notice = time.monotonic()
+    time.sleep(5)
+lplog(f"LiteParse stack healthy ({GPU_INFO_STR})")
+
+_warm_png = LP_WORK / "warmup.png"
+subprocess.run([APP_PY, "-c", (
+    "import sys; from PIL import Image, ImageDraw\n"
+    "img = Image.new('RGB', (900, 320), 'white')\n"
+    "d = ImageDraw.Draw(img)\n"
+    "d.text((40, 40), 'LiteParse Warmup Check', fill='black')\n"
+    "d.text((40, 120), 'Item: Invoice #1024 | Amount: $42.00 | Status: Paid', fill='black')\n"
+    "img.save(sys.argv[1])\n"), str(_warm_png)], check=True, timeout=120)
+_warm_bytes = _warm_png.read_bytes()
+
+for _m in [m for m, enabled in (("ocria-nano", ENABLE_NANO), ("ocria-1", ENABLE_OCRIA1)) if enabled]:
+    _body, _hdrs = lp_form([("model", _m)], [("file", "warmup.png", "image/png", _warm_bytes)])
+    _t0 = time.monotonic()
+    _code, _raw = lp_http(LOCAL + "/api/parse", method="POST", headers=_hdrs, body=_body, timeout=600)
+    _parsed = json.loads(_raw) if _raw[:1] == b"{" else {}
+    if _code != 200 or not _parsed.get("ok"):
+        raise RuntimeError(f"LiteParse warmup failed for {_m}: HTTP {_code} {_raw[:400]!r}\n" + ct_tail("service", 40))
+    _md = _parsed.get("markdown", "")
+    lplog(f"Warmup [{_m}] OK in {time.monotonic() - _t0:.1f}s ({len(_md)} chars): {_md[:90]!r}")
+
+if ENABLE_OCRIA1:
+    for _local in CACHE_DIRS.values():
+        try:
+            save_cache(_local, CACHE_ARCHIVES, CACHE_KEY, lplog)
+        except (OSError, ValueError) as err:
+            lplog(f"Cache archive save warning ({_local.name}): {err}")
+
+def lp_verify_auth(base):
+    code, _ = lp_http(base + "/")
+    if code != 401:
+        raise RuntimeError(f"Unauthenticated GET {base}/ returned {code}, expected 401")
+    code, _ = lp_http(base + "/health")
+    if code != 401:
+        raise RuntimeError(f"Unauthenticated GET {base}/health returned {code}, expected 401")
+    code, _ = lp_http(base + "/health", headers={"Authorization": "Bearer invalid-token-probe"})
+    if code != 401:
+        raise RuntimeError(f"Invalid Bearer on {base}/health returned {code}, expected 401")
+    code, info = lp_health(base, {"Authorization": f"Bearer {API_TOKEN}"})
+    if code != 200 or not info.get("ok"):
+        raise RuntimeError(f"Authenticated GET {base}/health returned {code}, expected 200")
+
+if AUTH == "caddy":
+    lp_verify_auth(CADDY_LOCAL)
+    lplog("Local Caddy auth verified (Basic/Bearer)")
+ct_public_gate(PUBLIC_URL, lambda: lp_health(PUBLIC_URL, {"Authorization": f"Bearer {API_TOKEN}"})[0],
+               lambda: lp_verify_auth(PUBLIC_URL), lplog, timeout=180, interval=8)
+lplog(f"Public endpoint verified: {PUBLIC_URL}")
+if AUTH == "caddy" and not CREDS_FROM_ENV:
+    print(f"CT_CREDENTIALS user={AUTH_USER} pass={AUTH_PASS}")
+    print(f"API token: {API_TOKEN}")
+print(f"{SERVICE} is up: {PUBLIC_URL}")
+print("CT_READY", flush=True)
+
+def lp_heartbeat(uptime):
+    try:
+        _, info = lp_health()
+    except Exception as err:
+        info = {"error": type(err).__name__}
+    lplog(f"heartbeat | up={uptime}s | ok={info.get('ok')} | {GPU_INFO_STR}")
+
+if ENABLE_OCRIA1:
+    ct_watchdog(lp_vllm_ready, start_vllm, lplog, service_key="vllm", log_name="vllm",
+                dead_markers=("EngineDeadError", "EngineCore encountered a fatal error"),
+                heartbeat=lp_heartbeat, heartbeat_interval=240)
+else:
+    ct_watchdog(lambda: lp_health()[0] == 200, start_service, lplog, service_key="service", log_name="service",
+                dead_markers=(), heartbeat=lp_heartbeat, heartbeat_interval=240)
+'''
+
 # --------------------------------------------------------------------------- openjutsu (G4, ComfyUI + comfy-api-proxy + Next.js behind Caddy)
 OPENJUTSU_CFG = dict(name="openjutsu", service_port=3000, auth="caddy", public_port=18080,
                      health_path="/api/models", ready_timeout=3600)
@@ -8490,6 +8896,14 @@ if __name__ == "__main__":
                    "Basic Auth / Bearer token, and SoMark SDK/CLI `api_key` form fields are verified fail-closed. "
                    "Weights and three uv virtualenvs live on local SSD; compiler caches persist to Google Drive.",
                    OXR_CFG, OXR_SETUP, OXR_SERVICE, keepalive=OXR_KEEPALIVE, auth_cell=OXR_CADDY))
+    write(ROOT / "src/colabllm/services/liteparse.ipynb",
+          notebook("LiteParse + OCRia-1 / OCRia-nano-1 (A100 default or CPU nano · Web UI + API)",
+                   "Serves `run-llama/liteparse` (`liteparse==2.21.2`) with selectable `llamaindex/OCRia-nano-1` "
+                   "(8.1M CPU ONNX + LayoutNet) and `llamaindex/OCRia-1` (4B Qwen3.5 VLM via `vllm==0.32.0` BF16), "
+                   "plus `auto` per-page complexity routing, side-by-side dual-model `compare`, LibreOffice Office-to-PDF "
+                   "conversion, interactive split-pane Web UI (`GET /`), and HTTP API (`/api/parse`, `/api/jobs`, "
+                   "`/api/is-complex`, `/api/compare`) behind Caddy Basic Auth / Bearer token.",
+                   LITEPARSE_CFG, LITEPARSE_SETUP, LITEPARSE_SERVICE, keepalive=LITEPARSE_KEEPALIVE))
     write(ROOT / "src/colabllm/services/openjutsu.ipynb",
           notebook("Openjutsu (G4 / MiniMax H3 Motion Transfer, Video Edit, Face & Colour Fix, FLUX.3 Picture Prep)",
                    "Co-locates ComfyUI (`127.0.0.1:8188` + 13 custom node packs), patched `comfy-api-proxy` "
