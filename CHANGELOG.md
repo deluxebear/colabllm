@@ -4,8 +4,12 @@
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-01
+
 ### 新增
 
+- **Unlimited-SVG 图像转矢量运行时与实时绘制 Studio（`unlimited-svg`）**：默认 **L4**（兼容 A100 / H100 / G4，Compute Capability ≥ 8.0 BF16），通过 `vllm==0.33.0` + `torch==2.14.0` + `nvidia-cudnn-cu13` 运行 `baidu/Unlimited-SVG`（3.3B 总参数 / 0.5B 激活 MoE，DeepEncoder 将 2048×2048 全局画面压缩为 1024 视觉 token，支持最高 32K 上下文与 30,000+ token 长程生成，官方 2048×2048 无切片全局配置与白底去透明/灰框填充预处理）。在 Caddy Basic Auth / Bearer 鉴权后提供 `templates/unlimited_svg_ui.py` 与 `templates/unlimited_svg_app.py` 交互式矢量工作室：含 **实时过程** 三联画布（参考原图 / 实时绘制与跟随当前笔触端点的矢量光标 / 自动滚动 SVG 代码流）、时间轴回放与 WebM 延时视频导出、对比卷帘、线框骨架、1x/2x/4x PNG 栅格导出、2048 灰框预处理预览、Drive 历史管理及 `convert`/`models`/`history`/`ls-drive` CLI；同时暴露 OpenAI `/v1/models` 与 `/v1/chat/completions` 并接入 `colabllm gateway` 与 `colabllm web`。
+- **LiteParse 多引擎文档解析运行时（`liteparse`）**：默认 **A100**（兼容 L4 / H100 / G4，纯 `ocria-nano` 模式可 `--gpu none` 仅用 CPU），通过 Caddy 鉴权提供统一 Web UI（`templates/liteparse_ui.py`）与 HTTP API（`templates/liteparse_app.py`），集成 `run-llama/liteparse` `2.21.2`（`llamaindex/OCRia-nano-1` 8.1M CPU ONNX + LayoutNet）、`llamaindex/OCRia-1`（4B Qwen3.5 VLM via `vllm==0.32.0` BF16）、按页复杂度 `auto` 智能路由、同页双模型 `compare` 对比、LibreOffice Office 文档转 PDF 解析及 `parse`/`compare`/`inspect`/`models` CLI。
 - **NVIDIA Nemotron-3-Embed-1B-BF16 向量嵌入运行时（`nemotron-embed`）**：默认 **L4**（24 GiB，BF16，支持可选 `--quantization fp8`），通过 `vllm==0.25.0` 与 `templates/nemotron_embed_middleware.py`（全路由 fail-closed Bearer Token 鉴权 + 可选 `/v1/embeddings` `input_type`/`prompt_name` 自动前缀补全）同时提供标准 OpenAI 兼容接口（`GET /v1/models`、`POST /v1/embeddings`，2048 维与 Matryoshka `dimensions` 动态降维）及 Cohere 兼容检索接口（`POST /v2/embed`）；支持规范模型名与短别名 `nemotron-embed`、32K 上下文、编译器缓存归档至 Drive、`models`/`embed`/`similarity` CLI 子命令、`colabllm gateway` 聚合路由、`colabllm web` Embeddings Studio 面板及文档/用户技能同步。
 - **NVIDIA Nemotron-3.5-Rerank-8B-BF16 多模态重排序运行时（`nemotron-rerank`）**：默认 **A100**（BF16，32K 上下文），通过 `vllm==0.32.0` + `transformers==5.19.0` 与 `templates/nemotron_rerank_middleware.py` 提供全路由 fail-closed Bearer 鉴权、Cohere 兼容 `POST /v1/rerank`（安全并发适配至多模态 `POST /classify`）与 `models`/`rerank`/`classify` CLI，支持文本、图像与图文混合候选文档。
 - **NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16 混合架构推理运行时（`nemotron-lightning`）**：默认 **G4**（96 GB Blackwell，256K 上下文，`float16` Mamba-2 SSM 缓存），通过 `vllm==0.27.1` + `fastokens` 启用 `nemotron_v3` 推理与 `qwen3_coder` 工具调用解析，经 `templates/nemotron_lightning_middleware.py` 暴露 Bearer / `x-api-key` 鉴权的 OpenAI `/v1/*` 与 Anthropic `/v1/messages` 接口及 `models`/`chat` CLI，并接入 `colabllm gateway` 与 `colabllm web`。
