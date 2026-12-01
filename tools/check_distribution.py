@@ -179,6 +179,7 @@ def check(artifact):
             'comfyui': ('pull-workflow', 'pull-model'),
             'openjutsu': ('check',),
             'unlimited-ocr': ('ocr', 'job', 'resume'),
+            'unlimited-svg': ('convert', 'models', 'history', 'ls-drive'),
             'oxr': ('parse',),
             'liteparse': ('parse', 'compare', 'inspect', 'models'),
             'longcat-avatar': ('generate', 'job', 'download'),

@@ -275,6 +275,19 @@ GATEWAY_RUNTIME_SPECS: dict[str, RuntimeGatewaySpec] = {
         slot_capacity_env="CT_NEMOTRON_LIGHTNING_MAX_NUM_SEQS",
         stateless_responses_only=True,
     ),
+    "unlimited-svg": RuntimeGatewaySpec(
+        gateway_enabled=True,
+        mode="multimodal",
+        allowed_v1_routes=(
+            ("GET", "/v1/models"),
+            ("POST", "/v1/chat/completions"),
+        ),
+        allowed_v1_prefixes=(("GET", "/v1/models/"),),
+        media_fields=("image_url", "image", "source.url"),
+        drive_forbidden_fields=("save_to_drive", "save_drive_dir", "save_drive_path", "drive_only", "drive_path"),
+        default_slot_capacity=1,
+        slot_capacity_env="CT_UNLIMITED_SVG_MAX_NUM_SEQS",
+    ),
     # Non-OpenAI workflow / web-UI services explicitly excluded from gateway exposure.
     "comfyui": RuntimeGatewaySpec(),
     "openjutsu": RuntimeGatewaySpec(),

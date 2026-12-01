@@ -5,7 +5,7 @@ description: >-
   multimodal document reranking, PDF/image/Office OCR and document parsing (Unlimited-OCR, SoMark OXR,
   LiteParse with OCRia-1 and OCRia-nano-1),
   speech transcription, speech synthesis, voice cloning, sound-effect/audio generation,
-  image generation, multi-reference image editing, avatar/video generation, ComfyUI,
+  image generation, multi-reference image editing, image-to-SVG vectorization (Unlimited-SVG), avatar/video generation, ComfyUI,
   Unsloth Studio and Cloudflare R2 to Google Drive migration. Use when the user asks
   to start, query, call or stop these runtimes,
   retrieve their API key, or troubleshoot a colabllm service. Intended for package users;
@@ -46,6 +46,7 @@ such as Torch, CUDA and NumPy are unnecessary; computation occurs in Colab.
 | Nemotron-3.5-Lightning-30B-A3B-BF16 reasoning & tool-calling LLM (256K on G4) | `nemotron-lightning` | [Nemotron-3.5-Lightning](references/nemotron-lightning.md) |
 | Ollama models, OpenAI/Anthropic/native APIs & tuning | `ollama` | [Ollama](references/ollama.md) |
 | PDF/image files or directories to Markdown | `unlimited-ocr` | [Unlimited-OCR](references/unlimited-ocr.md) |
+| Raster images (CAD/diagrams/charts/photos) to editable SVG (`baidu/Unlimited-SVG`, Web UI + API) | `unlimited-svg` | [Unlimited-SVG](references/unlimited-svg.md) |
 | SoMark-compatible PDF/image parsing (Markdown/JSON, layout, `/demo`) | `oxr` | [SoMark OXR](references/oxr.md) |
 | LiteParse PDF/image/Office parsing with selectable OCRia-1 & OCRia-nano-1 (Web UI + API) | `liteparse` | [LiteParse (OCRia-1 / OCRia-nano-1)](references/liteparse.md) |
 | Audio/video transcription, timestamps, subtitles | `nemotron-transcribe` | [Nemotron](references/nemotron-transcribe.md) |

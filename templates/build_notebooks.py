@@ -5056,6 +5056,441 @@ ct_watchdog(oxr_vllm_ready, start_vllm, olog, service_key="vllm", log_name="vllm
             heartbeat=oxr_heartbeat, heartbeat_interval=240)
 '''
 
+# --------------------------------------------------------------------------- unlimited-svg (L4 default, vLLM 0.33.0 + baidu/Unlimited-SVG + Studio Web UI behind Caddy)
+UNLIMITED_SVG_CFG = dict(
+    name="unlimited-svg",
+    service_port=8000,
+    auth="caddy",
+    public_port=18080,
+    health_path="/health",
+    ready_timeout=3600,
+)
+
+UNLIMITED_SVG_SETUP = r'''# @title 1. Setup -- vLLM 0.33.0 + PyTorch 2.14 + baidu/Unlimited-SVG (2048x2048 global) on local SSD
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+MODEL_REPO = os.environ.get("CT_UNLIMITED_SVG_MODEL", "baidu/Unlimited-SVG").strip() or "baidu/Unlimited-SVG"
+_DEFAULT_REV = "b639846504cd82058351bd2db65da17c4a848b6c" if MODEL_REPO == "baidu/Unlimited-SVG" else ""
+MODEL_REVISION = os.environ.get("CT_UNLIMITED_SVG_REVISION", _DEFAULT_REV).strip()
+MODEL_ALIAS = os.environ.get("CT_UNLIMITED_SVG_ALIAS", "Unlimited-SVG").strip() or "Unlimited-SVG"
+
+VLLM_PORT = int(os.environ.get("CT_UNLIMITED_SVG_VLLM_PORT", "8090"))
+VLLM_URL = f"http://127.0.0.1:{VLLM_PORT}/v1"
+GPU_MEM_UTIL = float(os.environ.get("CT_UNLIMITED_SVG_GPU_MEM_UTIL") or "0.80")
+if not 0.2 <= GPU_MEM_UTIL <= 0.95:
+    raise RuntimeError(f"CT_UNLIMITED_SVG_GPU_MEM_UTIL must be within 0.2-0.95, got {GPU_MEM_UTIL}")
+MAX_NUM_SEQS = int(os.environ.get("CT_UNLIMITED_SVG_MAX_NUM_SEQS") or "1")
+if MAX_NUM_SEQS < 1:
+    raise RuntimeError(f"CT_UNLIMITED_SVG_MAX_NUM_SEQS must be >= 1, got {MAX_NUM_SEQS}")
+MAX_MODEL_LEN = int(os.environ.get("CT_UNLIMITED_SVG_MAX_MODEL_LEN") or "32768")
+if MAX_MODEL_LEN < 4096:
+    raise RuntimeError(f"CT_UNLIMITED_SVG_MAX_MODEL_LEN must be >= 4096, got {MAX_MODEL_LEN}")
+
+USVG_WORK = Path("/content/unlimited-svg")
+VENV_DIR = USVG_WORK / "venv"
+VENV_PY = str(VENV_DIR / "bin" / "python")
+MODEL_DIR = USVG_WORK / "model" / MODEL_REPO.split("/")[-1]
+for _d in (USVG_WORK, MODEL_DIR.parent):
+    _d.mkdir(parents=True, exist_ok=True)
+
+def usvglog(msg):
+    print(time.strftime("[%F %T] [unlimited-svg] ") + msg, flush=True)
+
+_gpu_line = ct_gpu_stat("name,memory.total,compute_cap").splitlines()[0]
+if _gpu_line == "cpu/no-gpu":
+    raise RuntimeError("Unlimited-SVG requires an NVIDIA BF16 GPU (L4 / A100 / H100 / G4); got CPU runtime")
+_gpu_name, _gpu_mem, _gpu_cc = (x.strip() for x in _gpu_line.split(","))
+GPU_TOTAL_GIB = float(_gpu_mem.split()[0]) / 1024.0
+if float(_gpu_cc) < 8.0:
+    raise RuntimeError(f"Unlimited-SVG BF16 requires Ampere or newer (sm>=8.0, e.g. L4/A100/H100/G4); {_gpu_name} is sm{_gpu_cc}")
+GPU_INFO_STR = f"{_gpu_name} {GPU_TOTAL_GIB:.1f} GiB sm{_gpu_cc}"
+
+usvglog(
+    f"Runtime: {GPU_INFO_STR} | model={MODEL_REPO} alias={MODEL_ALIAS} "
+    f"max_num_seqs={MAX_NUM_SEQS} max_model_len={MAX_MODEL_LEN} gpu_mem_util={GPU_MEM_UTIL}"
+)
+
+(USVG_WORK / "colab_cache.py").write_text(__USVG_CACHE_SOURCE__, encoding="utf-8")
+sys.path.insert(0, str(USVG_WORK))
+from colab_cache import restore_cache, save_cache
+
+CACHE_KEY = f"unlimited-svg-vllm0.33.0-torch2.14.0-py312-sm{_gpu_cc.replace('.', '')}"
+CACHE_ARCHIVES = Path(DATA_DIR) / "cache-archives"
+CACHE_DIRS = {name: USVG_WORK / name for name in ("vllm-cache", "triton-cache", "flashinfer-cache", "inductor-cache")}
+CACHE_ENV = {
+    "VLLM_CACHE_ROOT": str(CACHE_DIRS["vllm-cache"]),
+    "TRITON_CACHE_DIR": str(CACHE_DIRS["triton-cache"]),
+    "FLASHINFER_WORKSPACE_BASE": str(CACHE_DIRS["flashinfer-cache"]),
+    "TORCHINDUCTOR_CACHE_DIR": str(CACHE_DIRS["inductor-cache"]),
+}
+for _local in CACHE_DIRS.values():
+    _local.mkdir(parents=True, exist_ok=True)
+    try:
+        restore_cache(_local, Path(DATA_DIR) / _local.name, CACHE_ARCHIVES, CACHE_KEY, usvglog)
+    except (OSError, ValueError) as err:
+        usvglog(f"Cache restore warning ({_local.name}): {err}; continuing")
+
+if not shutil.which("uv"):
+    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-U", "uv"], check=True)
+UV = shutil.which("uv") or "uv"
+
+def run_logged(cmd, log_path, env=None, cwd=None):
+    with open(log_path, "a", encoding="utf-8") as f:
+        f.write(f"\n$ {' '.join(str(x) for x in cmd)}\n")
+        f.flush()
+        res = subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT, env=env, cwd=cwd, text=True)
+    if res.returncode != 0:
+        tail = "".join(open(log_path, errors="replace").readlines()[-45:])
+        raise RuntimeError(f"Command failed ({res.returncode}): {' '.join(str(x) for x in cmd[:5])}\n{tail}")
+
+def _patch_deepseek_ocr_processor(py_bin):
+    patch_code = (
+        "import re, sysconfig; from pathlib import Path; "
+        "path = Path(sysconfig.get_path('purelib')) / 'vllm/transformers_utils/processors/deepseek_ocr.py'; "
+        "source = path.read_text(encoding='utf-8'); "
+        "targets = {'BASE_SIZE': 2048, 'IMAGE_SIZE': 2048, 'CROP_MODE': False}\n"
+        "for name, value in targets.items():\n"
+        "    source, count = re.subn(rf'^{name} = .+$', f'{name} = {value}', source, flags=re.M)\n"
+        "    if count != 1:\n"
+        "        raise RuntimeError(f'Cannot configure {name} in {path}')\n"
+        "tmp = path.with_suffix('.py.tmp'); tmp.write_text(source, encoding='utf-8'); tmp.replace(path)"
+    )
+    res = subprocess.run([py_bin, "-c", patch_code], capture_output=True, text=True, timeout=120)
+    if res.returncode != 0:
+        raise RuntimeError(f"Failed to patch deepseek_ocr processor for 2048x2048 global mode:\n{res.stderr}")
+
+def prepare_env():
+    env_log = USVG_WORK / "env-setup.log"
+    marker = VENV_DIR / ".ct_usvg_ready"
+    sig = "vllm==0.33.0 torch==2.14.0 nvidia-cudnn-cu13==9.24.0.43 pillow==13.0.0 py312\n"
+    if marker.is_file() and marker.read_text() == sig and Path(VENV_PY).is_file():
+        if subprocess.run([VENV_PY, "-c", "import vllm, torch, PIL"], capture_output=True, timeout=300).returncode == 0:
+            _patch_deepseek_ocr_processor(VENV_PY)
+            usvglog("Reusing existing vLLM 0.33.0 + PyTorch 2.14 virtualenv (2048x2048 patch verified)")
+            return VENV_DIR
+    usvglog(f"Installing vllm==0.33.0 torch==2.14.0 nvidia-cudnn-cu13==9.24.0.43 pillow==13.0.0 (log: {env_log})...")
+    run_logged([UV, "venv", "--python", "3.12", "--seed", "--clear", str(VENV_DIR)], env_log)
+    run_logged(
+        [UV, "pip", "install", "--python", VENV_PY,
+         "vllm==0.33.0", "torch==2.14.0", "nvidia-cudnn-cu13==9.24.0.43", "pillow==13.0.0"],
+        env_log,
+    )
+    _patch_deepseek_ocr_processor(VENV_PY)
+    marker.write_text(sig, encoding="utf-8")
+    usvglog("vLLM 0.33.0 virtualenv ready (2048x2048 global mode patched)")
+    return VENV_DIR
+
+REQUIRED_USVG_FILES = (
+    "config.json",
+    "tokenizer.json",
+    "tokenizer_config.json",
+    "processor_config.json",
+    "modeling_unlimitedsvg.py",
+    "deepencoder.py",
+)
+
+def _model_complete():
+    if not MODEL_DIR.is_dir():
+        return False
+    for rel in REQUIRED_USVG_FILES:
+        p = MODEL_DIR / rel
+        if not p.is_file() or p.stat().st_size == 0:
+            return False
+    shards = sorted(MODEL_DIR.glob("model*.safetensors"))
+    if not shards:
+        return False
+    total_bytes = 0
+    for sp in shards:
+        if not sp.is_file() or sp.stat().st_size == 0:
+            return False
+        with sp.open("rb") as handle:
+            if handle.read(64).startswith(b"version https://git-lfs"):
+                return False
+        total_bytes += sp.stat().st_size
+    return total_bytes > 6_000_000_000
+
+def _cleanup_hf_temp():
+    for p in ("/root/.cache/huggingface/xet", "/root/.cache/huggingface/hub", str(MODEL_DIR / ".cache")):
+        shutil.rmtree(p, ignore_errors=True)
+
+def prepare_model():
+    dl_log = USVG_WORK / "model-download.log"
+    marker = MODEL_DIR / ".ct_model_ready"
+    want_tag = f"{MODEL_REPO}@{MODEL_REVISION or 'main'}"
+    if marker.is_file() and marker.read_text().strip() == want_tag and _model_complete():
+        usvglog(f"Reusing local SSD weights at {MODEL_DIR}")
+        return MODEL_DIR
+    _cleanup_hf_temp()
+    free_gb = shutil.disk_usage("/content").free / 1e9
+    usvglog(f"Downloading {want_tag} -> local SSD {MODEL_DIR} (free SSD: {free_gb:.1f} GB; log: {dl_log})...")
+    dl_env = {**os.environ, "HF_XET_CHUNK_CACHE_SIZE_BYTES": "0", "HF_HUB_ENABLE_HF_TRANSFER": "0"}
+    dl_env.pop("HF_XET_HIGH_PERFORMANCE", None)
+    dl_code = (
+        "import sys; from huggingface_hub import snapshot_download; "
+        "kw = {'repo_id': sys.argv[1], 'local_dir': sys.argv[2], 'max_workers': 8, 'ignore_patterns': ['assets/*', '*.md']}; "
+        "kw.update({'revision': sys.argv[3]} if sys.argv[3] else {}); "
+        "snapshot_download(**kw)"
+    )
+    try:
+        run_logged(
+            [UV, "run", "--no-project", "--python", "3.12", "--with", "huggingface_hub[hf_xet]>=0.34",
+             "python", "-c", dl_code, MODEL_REPO, str(MODEL_DIR), MODEL_REVISION],
+            dl_log,
+            env=dl_env,
+        )
+    finally:
+        _cleanup_hf_temp()
+    if not _model_complete():
+        raise RuntimeError(f"Model download incomplete in {MODEL_DIR}")
+    marker.write_text(want_tag + "\n", encoding="utf-8")
+    total_gb = sum(p.stat().st_size for p in MODEL_DIR.rglob("*") if p.is_file()) / 1e9
+    usvglog(f"Model ready on local SSD: {MODEL_DIR} ({total_gb:.2f} GB)")
+    return MODEL_DIR
+
+with ThreadPoolExecutor(max_workers=2) as pool:
+    f_env = pool.submit(prepare_env)
+    f_mod = pool.submit(prepare_model)
+    while not (f_env.done() and f_mod.done()):
+        for fut in (f_env, f_mod):
+            if fut.done() and fut.exception():
+                raise fut.exception()
+        free_gb = shutil.disk_usage("/content").free / 1e9
+        usvglog(
+            f"Setup heartbeat | env={'done' if f_env.done() else 'running'} "
+            f"model={'done' if f_mod.done() else 'running'} | free_ssd={free_gb:.1f} GB"
+        )
+        time.sleep(20)
+    VENV_DIR = f_env.result()
+    MODEL_DIR = f_mod.result()
+
+UNLIMITED_SVG_SETUP_OK = True
+usvglog(f"Setup complete: venv={VENV_DIR} model={MODEL_DIR} data={DATA_DIR}")
+'''.replace("__USVG_CACHE_SOURCE__", repr((ROOT / "templates/colab_cache.py").read_text()))
+
+UNLIMITED_SVG_SERVICE = r'''# @title 2. Service -- vLLM 0.33.0 Unlimited-SVG (:8090) + Studio Web UI & API (:8000, 127.0.0.1)
+if not globals().get("UNLIMITED_SVG_SETUP_OK"):
+    raise RuntimeError("Unlimited-SVG setup cell failed before completing staging; check traceback above.")
+
+(USVG_WORK / "unlimited_svg_ui.py").write_text(__USVG_UI_SOURCE__, encoding="utf-8")
+(USVG_WORK / "unlimited_svg_app.py").write_text(__USVG_APP_SOURCE__, encoding="utf-8")
+
+SERVED_NAMES = list(dict.fromkeys([m for m in (MODEL_REPO, MODEL_ALIAS, "Unlimited-SVG", "unlimited-svg") if m]))
+
+_cudnn_probe = subprocess.run(
+    [VENV_PY, "-c", "import sysconfig; from pathlib import Path; p = Path(sysconfig.get_path('purelib')) / 'nvidia/cudnn/lib'; print(p if p.is_dir() else '')"],
+    capture_output=True, text=True, timeout=30,
+).stdout.strip()
+_ld_lib = os.environ.get("LD_LIBRARY_PATH", "")
+if _cudnn_probe:
+    _ld_lib = f"{_cudnn_probe}:{_ld_lib}" if _ld_lib else _cudnn_probe
+
+VLLM_ENV = {
+    **CACHE_ENV,
+    "PATH": f"{VENV_DIR}/bin:/usr/local/cuda/bin:{os.environ.get('PATH', '')}",
+    "VIRTUAL_ENV": str(VENV_DIR),
+    "CUDA_HOME": "/usr/local/cuda",
+    "VLLM_USE_V2_MODEL_RUNNER": "0",
+    "TRITON_ALLOW_NON_CONSTEXPR_GLOBALS": "1",
+    "VLLM_NO_USAGE_STATS": "1",
+    "DO_NOT_TRACK": "1",
+    "FLASHINFER_DISABLE_VERSION_CHECK": "1",
+}
+if _ld_lib:
+    VLLM_ENV["LD_LIBRARY_PATH"] = _ld_lib
+
+VLLM_ARGS = [
+    str(VENV_DIR / "bin" / "vllm"), "serve", str(MODEL_DIR),
+    "--served-model-name", *SERVED_NAMES,
+    "--trust-remote-code",
+    "--dtype", "bfloat16",
+    "--no-enable-prefix-caching",
+    "--mm-processor-cache-gb", "0",
+    "--limit-mm-per-prompt", '{"image":1}',
+    "--max-model-len", str(MAX_MODEL_LEN),
+    "--max-num-seqs", str(MAX_NUM_SEQS),
+    "--gpu-memory-utilization", str(GPU_MEM_UTIL),
+    "--compilation-config", '{"cudagraph_mode":"FULL_DECODE_ONLY","cudagraph_capture_sizes":[1,2,4,8]}',
+    "--host", "127.0.0.1",
+    "--port", str(VLLM_PORT),
+]
+
+APP_ENV = {
+    "PYTHONUNBUFFERED": "1",
+    "CT_UNLIMITED_SVG_HOST": "127.0.0.1",
+    "CT_SERVICE_PORT": str(SERVICE_PORT),
+    "CT_DATA_DIR": str(DATA_DIR),
+    "CT_DRIVE_ROOT": "/content/drive/MyDrive",
+    "CT_UNLIMITED_SVG_VLLM_URL": VLLM_URL,
+    "CT_UNLIMITED_SVG_SERVED_NAMES": ",".join(SERVED_NAMES),
+    "CT_UNLIMITED_SVG_ALIAS": MODEL_ALIAS,
+    "CT_UNLIMITED_SVG_MAX_MODEL_LEN": str(MAX_MODEL_LEN),
+    "CT_UNLIMITED_SVG_MAX_NUM_SEQS": str(MAX_NUM_SEQS),
+    "CT_UNLIMITED_SVG_GPU_INFO": GPU_INFO_STR,
+}
+
+for _name in ("service", "vllm"):
+    ct_stop_marked_proc(_name, timeout=30)
+subprocess.run(["pkill", "-f", f"port {VLLM_PORT}"], check=False)
+subprocess.run(["pkill", "-f", "unlimited_svg_app.py"], check=False)
+time.sleep(1)
+
+def start_vllm():
+    usvglog(f"Starting vLLM Unlimited-SVG on 127.0.0.1:{VLLM_PORT} (served={SERVED_NAMES}, max_len={MAX_MODEL_LEN})")
+    return ct_spawn_marked("vllm", VLLM_ARGS, env=VLLM_ENV, cwd=str(USVG_WORK))
+
+def start_service():
+    usvglog(f"Starting Unlimited-SVG Studio on 127.0.0.1:{SERVICE_PORT}")
+    return ct_spawn_marked("service", [VENV_PY, str(USVG_WORK / "unlimited_svg_app.py")], env=APP_ENV, cwd=str(USVG_WORK))
+
+PROCS["vllm"] = (start_vllm(), start_vllm)
+PROCS["service"] = (start_service(), start_service)
+usvglog(f"Processes launched (vllm=:{VLLM_PORT}, studio=:{SERVICE_PORT})")
+'''.replace("__USVG_UI_SOURCE__", repr((ROOT / "templates/unlimited_svg_ui.py").read_text())
+).replace("__USVG_APP_SOURCE__", repr((ROOT / "templates/unlimited_svg_app.py").read_text()))
+
+UNLIMITED_SVG_KEEPALIVE = r'''# @title 5. Ready + keep-alive -- wait for vLLM load, run real 2048x2048 warmup, verify auth, supervise
+if not globals().get("UNLIMITED_SVG_SETUP_OK") or "vllm" not in PROCS or "service" not in PROCS:
+    raise RuntimeError("Unlimited-SVG service did not start because an earlier notebook cell failed.")
+
+import uuid
+LOCAL = f"http://127.0.0.1:{SERVICE_PORT}"
+CADDY_LOCAL = f"http://127.0.0.1:{PUBLIC_PORT}"
+UA = "Mozilla/5.0 (X11; Linux x86_64) colabllm-unlimited-svg"
+
+def usvg_http(url, *, method="GET", headers=None, body=None, timeout=30):
+    req = urllib.request.Request(url, data=body, method=method, headers={"User-Agent": UA, **(headers or {})})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, resp.headers, resp.read()
+    except urllib.error.HTTPError as err:
+        return err.code, err.headers, err.read()
+
+def usvg_form(fields, files=()):
+    boundary = "----ctusvg" + uuid.uuid4().hex
+    parts = []
+    for key, value in fields:
+        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode())
+    for key, name, ctype, data in files:
+        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"; filename="{name}"\r\n'
+                     f'Content-Type: {ctype}\r\n\r\n'.encode() + data + b"\r\n")
+    parts.append(f"--{boundary}--\r\n".encode())
+    return b"".join(parts), {"Content-Type": f"multipart/form-data; boundary={boundary}"}
+
+def usvg_health(base=LOCAL, headers=None):
+    code, _, raw = usvg_http(base + "/health", headers=headers, timeout=15)
+    return code, (json.loads(raw) if raw[:1] == b"{" else {})
+
+def usvg_vllm_ready():
+    try:
+        code, _, raw = usvg_http(VLLM_URL + "/models", timeout=10)
+        return code == 200 and any(m.get("id") for m in json.loads(raw).get("data") or ())
+    except Exception:
+        return False
+
+deadline = time.monotonic() + 2400
+last_notice = 0
+while True:
+    for _name in ("vllm", "service"):
+        if PROCS[_name][0].poll() is not None:
+            raise RuntimeError(f"{_name} exited during startup:\n" + ct_tail(_name, 80))
+    try:
+        code, info = usvg_health()
+        if code == 200 and info.get("ok"):
+            break
+    except Exception:
+        info = {}
+    if time.monotonic() > deadline:
+        raise RuntimeError("Unlimited-SVG stack not ready before timeout:\n" + ct_tail("vllm", 60) + ct_tail("service", 40))
+    if time.monotonic() - last_notice >= 30:
+        hint = (ct_tail("vllm", 3).strip().splitlines() or ["starting..."])[-1]
+        usvglog(f"Waiting for Unlimited-SVG stack | {GPU_INFO_STR} | {hint[:110]}")
+        last_notice = time.monotonic()
+    time.sleep(5)
+usvglog(f"Unlimited-SVG stack healthy ({GPU_INFO_STR})")
+
+_warm_png = USVG_WORK / "warmup.png"
+subprocess.run([VENV_PY, "-c", (
+    "import sys; from PIL import Image, ImageDraw\n"
+    "img = Image.new('RGB', (256, 256), 'white')\n"
+    "d = ImageDraw.Draw(img)\n"
+    "d.rectangle((32, 32, 224, 224), outline='#1652f0', width=6)\n"
+    "d.ellipse((72, 72, 184, 184), fill='#157a47')\n"
+    "img.save(sys.argv[1])\n"), str(_warm_png)], check=True, timeout=120)
+_warm_body, _warm_hdrs = usvg_form(
+    [("temperature", "0"), ("max_tokens", "512"), ("save_to_drive", "false")],
+    [("file", "warmup.png", "image/png", _warm_png.read_bytes())],
+)
+_t0 = time.monotonic()
+_wcode, _, _wraw = usvg_http(LOCAL + "/api/convert", method="POST", headers=_warm_hdrs, body=_warm_body, timeout=600)
+_wdata = json.loads(_wraw) if _wraw[:1] == b"{" else {}
+if _wcode != 200 or not _wdata.get("ok"):
+    raise RuntimeError(f"Unlimited-SVG warmup failed: HTTP {_wcode} {_wraw[:400]!r}\n" + ct_tail("vllm", 40))
+usvglog(f"Warmup conversion OK in {time.monotonic() - _t0:.1f}s (tokens={(_wdata.get('usage') or {}).get('completion_tokens', 0)})")
+
+for _local in CACHE_DIRS.values():
+    try:
+        save_cache(_local, CACHE_ARCHIVES, CACHE_KEY, usvglog)
+    except (OSError, ValueError) as err:
+        usvglog(f"Cache archive save warning ({_local.name}): {err}")
+
+def usvg_verify_auth(base):
+    for p in ("/", "/health", "/v1/models"):
+        code, hdrs, _ = usvg_http(base + p)
+        if code != 401:
+            raise RuntimeError(f"Unauthenticated GET {base}{p} returned {code}, expected 401")
+        if hdrs.get("Set-Cookie"):
+            raise RuntimeError(f"Public 401 on {base}{p} leaked Set-Cookie")
+    code, _, _ = usvg_http(base + "/v1/models", headers={"Authorization": "Bearer invalid-token-probe"})
+    if code != 401:
+        raise RuntimeError(f"Invalid Bearer on {base}/v1/models returned {code}, expected 401")
+    code, info = usvg_health(base, {"Authorization": f"Bearer {API_TOKEN}"})
+    if code != 200 or not info.get("ok"):
+        raise RuntimeError(f"Authenticated GET {base}/health returned {code}, expected 200")
+    mcode, _, mraw = usvg_http(base + "/v1/models", headers={"Authorization": f"Bearer {API_TOKEN}"}, timeout=15)
+    mdata = json.loads(mraw) if mraw[:1] == b"{" else {}
+    mids = {m.get("id") for m in (mdata.get("data") or []) if isinstance(m, dict)}
+    for req_id in (MODEL_REPO, MODEL_ALIAS):
+        if req_id not in mids:
+            raise RuntimeError(f"Expected {req_id!r} in {base}/v1/models, got {sorted(mids)}")
+
+if AUTH == "caddy":
+    usvg_verify_auth(CADDY_LOCAL)
+    usvglog("Local Caddy auth verified (Basic/Bearer)")
+ct_public_gate(PUBLIC_URL, lambda: usvg_health(PUBLIC_URL, {"Authorization": f"Bearer {API_TOKEN}"})[0],
+               lambda: usvg_verify_auth(PUBLIC_URL), usvglog, timeout=180, interval=8)
+usvglog(f"Public endpoint verified: {PUBLIC_URL}")
+if AUTH == "caddy" and not CREDS_FROM_ENV:
+    print(f"CT_CREDENTIALS user={AUTH_USER} pass={AUTH_PASS}")
+    print(f"API token: {API_TOKEN}")
+print(f"{SERVICE} is up: {PUBLIC_URL}")
+print("CT_READY", flush=True)
+
+def usvg_stack_healthy():
+    if PROCS["service"][0].poll() is not None:
+        usvglog("Studio service exited; restarting...")
+        PROCS["service"] = (start_service(), start_service)
+    return usvg_vllm_ready()
+
+def usvg_heartbeat(uptime):
+    try:
+        _, info = usvg_health()
+    except Exception as err:
+        info = {"error": type(err).__name__}
+    usvglog(f"heartbeat | up={uptime}s | vllm_ready={info.get('vllm_ready')} | {GPU_INFO_STR}")
+
+ct_watchdog(
+    usvg_stack_healthy,
+    start_vllm,
+    usvglog,
+    service_key="vllm",
+    log_name="vllm",
+    dead_markers=("EngineDeadError", "EngineCore encountered a fatal error"),
+    heartbeat=usvg_heartbeat,
+    heartbeat_interval=240,
+)
+'''
+
 # --------------------------------------------------------------------------- liteparse (A100 default, LiteParse + OCRia-nano-1 CPU + OCRia-1 4B vLLM behind Caddy)
 LITEPARSE_CFG = dict(name="liteparse", service_port=8000, auth="caddy", public_port=18080,
                      health_path="/health", ready_timeout=3600)
@@ -8896,6 +9331,15 @@ if __name__ == "__main__":
                    "Basic Auth / Bearer token, and SoMark SDK/CLI `api_key` form fields are verified fail-closed. "
                    "Weights and three uv virtualenvs live on local SSD; compiler caches persist to Google Drive.",
                    OXR_CFG, OXR_SETUP, OXR_SERVICE, keepalive=OXR_KEEPALIVE, auth_cell=OXR_CADDY))
+    write(ROOT / "src/colabllm/services/unlimited-svg.ipynb",
+          notebook("Unlimited-SVG (L4 / A100 / H100 / G4 · baidu/Unlimited-SVG 2048x2048 Vector Studio)",
+                   "Serves `baidu/Unlimited-SVG` (3.3B total / 0.5B active MoE BF16, DeepEncoder 2048x2048 -> 1024 "
+                   "vision tokens, long-horizon up to 30,000-token SVG generation) on a Colab L4 GPU by default "
+                   "(also compatible with A100 / H100 / G4) via `vllm==0.33.0` + `torch==2.14.0` + `nvidia-cudnn-cu13`, "
+                   "paired with a bespoke Architectural Drafting Table Studio Web UI (`GET /`), SSE streaming "
+                   "conversion (`/api/convert/stream`), OpenAI `/v1/chat/completions` compatibility, and Google Drive "
+                   "history persistence behind Caddy Basic Auth / Bearer token.",
+                   UNLIMITED_SVG_CFG, UNLIMITED_SVG_SETUP, UNLIMITED_SVG_SERVICE, keepalive=UNLIMITED_SVG_KEEPALIVE))
     write(ROOT / "src/colabllm/services/liteparse.ipynb",
           notebook("LiteParse + OCRia-1 / OCRia-nano-1 (A100 default or CPU nano · Web UI + API)",
                    "Serves `run-llama/liteparse` (`liteparse==2.21.2`) with selectable `llamaindex/OCRia-nano-1` "

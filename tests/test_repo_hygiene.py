@@ -148,6 +148,17 @@ class RepoHygieneTest(unittest.TestCase):
         lp.prepare_up(types.SimpleNamespace())
         self.assertEqual(lp.SERVICE.env, lp_baseline)
 
+        usvg = load_service("unlimited-svg")
+        usvg_baseline = dict(usvg.SERVICE.env)
+        usvg.prepare_up(types.SimpleNamespace(
+            up_CT_UNLIMITED_SVG_GPU_MEM_UTIL="0.85",
+            up_CT_UNLIMITED_SVG_MAX_MODEL_LEN="16384",
+        ))
+        self.assertEqual(usvg.SERVICE.env["CT_UNLIMITED_SVG_GPU_MEM_UTIL"], "0.85")
+        self.assertEqual(usvg.SERVICE.env["CT_UNLIMITED_SVG_MAX_MODEL_LEN"], "16384")
+        usvg.prepare_up(types.SimpleNamespace())
+        self.assertEqual(usvg.SERVICE.env, usvg_baseline)
+
         fc = load_service("firecrawl-local")
         fc_baseline = dict(fc.SERVICE.env)
         fc_hm = fc.SERVICE.high_mem

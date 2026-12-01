@@ -29,7 +29,7 @@ KAGGLE_SERVICES_DIR = PKG_ROOT / "kaggle_services"
 
 _CATEGORIES: dict[str, set[str]] = {
     "llm": {"qwen-flash", "deepseek-coder", "deepseek-qwen-9b", "ollama", "nemotron-embed", "nemotron-rerank", "nemotron-lightning"},
-    "image": {"minimax-h3-image", "flux-klein", "qwen-image"},
+    "image": {"minimax-h3-image", "flux-klein", "qwen-image", "unlimited-svg"},
     "audio": {"qwen3-tts", "indextts", "drama3", "tangoflux", "nemotron-transcribe"},
     "video": {"comfyui", "openjutsu", "longcat-video", "longcat-avatar", "unsloth-studio"},
     "ocr": {"unlimited-ocr", "oxr", "liteparse"},
@@ -51,6 +51,7 @@ WEB_UI_SERVICES = {
     "longcat-video",
     "unsloth-studio",
     "unlimited-ocr",
+    "unlimited-svg",
     "oxr",
     "liteparse",
     "r2-migrate",

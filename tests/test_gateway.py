@@ -662,6 +662,11 @@ class GatewayRoutingAndCatalogTests(GatewayTestMixin, unittest.TestCase):
 
             self.assertEqual(parse_slot_capacity(GATEWAY_RUNTIME_SPECS["nemotron-rerank"], {"CT_NEMOTRON_RERANK_MAX_NUM_SEQS": "6"}), 6)
             self.assertEqual(parse_slot_capacity(GATEWAY_RUNTIME_SPECS["nemotron-lightning"], {"CT_NEMOTRON_LIGHTNING_MAX_NUM_SEQS": "64"}), 64)
+            self.assertEqual(parse_slot_capacity(GATEWAY_RUNTIME_SPECS["unlimited-svg"], {"CT_UNLIMITED_SVG_MAX_NUM_SEQS": "2"}), 2)
+            usvg_spec = GATEWAY_RUNTIME_SPECS["unlimited-svg"]
+            self.assertTrue(usvg_spec.gateway_enabled)
+            self.assertIn(("POST", "/v1/chat/completions"), usvg_spec.allowed_v1_routes)
+            self.assertIn("drive_path", usvg_spec.drive_forbidden_fields)
 
 
 class GatewayTransportMultipartSecurityTests(GatewayTestMixin, unittest.TestCase):
