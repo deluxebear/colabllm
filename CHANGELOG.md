@@ -4,6 +4,16 @@
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-02
+
+### 新增
+
+- **Granite Docling V2 2B 高精度文档解析运行时与富预览工作台（`granite-docling`）**：默认 **L4**（兼容 A100 / H100 / G4，Compute Capability ≥ 8.0 BF16），运行 **`ibm-granite/granite-docling-v2-2b`**（Apache 2.0，2.2B active BF16，启用 vLLM nightly + `transformers==5.23.0` 与默认 3 步 MTP 投机解码），拆分独立 `vllm` 与 `docling-core`/`pypdfium2` 双 `uv` 虚拟环境；在 Caddy Basic Auth / Bearer 鉴权后提供 `templates/granite_docling_ui.py` 与 `templates/granite_docling_app.py` 双栏同步工作台：支持预设与 7 项组合自定义 DocLang 任务提示词构造、512×512 版面框选画布、SSE 流式解码、**阅读 / Markdown / HTML** 富预览（浏览器原生 MathML 公式排版、OTSL 表格与 SVG 分组柱状图切换、`<picture>`/`<chart>` 自动按坐标裁剪并内嵌到正文对应位置、零脚本 CSP 沙盒 HTML `iframe` 预览）、Drive 历史管理及 `figures/` 嵌图导出；提供 `parse`/`models`/`history`/`ls-drive` CLI 与保留特殊 token 的 OpenAI `/v1/models`、`/v1/chat/completions` 接口，并接入 `colabllm gateway` 与 `colabllm web`。
+
+### 改进
+
+- **ColabLLM 主 Web 控制台重设计与跨浏览器自定义组件层（`colabllm web`）**：新增离线、严格无 `innerHTML` 的自定义组件层 `src/colabllm/web_ui/static/ui_controls.js`，统一接管全站 `<select>`（内置键盘导航、`optgroup` 分组、选项搜索过滤、对话框 Top-Layer 门户挂载与最高 `480px` 动态测宽）、`<input list>` 搜索组合框、开关/复选框、滑动条、搜索框及 `<details>` 折叠面板，消除不同操作系统与浏览器下原生表单控件外观与交互差异；全面升级 Obsidian & Chalk 浅色/深色主题色板、左侧导轨 16×16 线性图标、统一 4 段 `#kpi-strip`、扁平化舰队工具栏、Copilot Studio 加宽参数侧栏与字段对齐，并更新控制台 `src/colabllm/web_ui/static/favicon.svg`。
+
 ## [1.4.0] - 2026-12-01
 
 ### 新增
