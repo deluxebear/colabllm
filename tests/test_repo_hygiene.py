@@ -159,6 +159,17 @@ class RepoHygieneTest(unittest.TestCase):
         usvg.prepare_up(types.SimpleNamespace())
         self.assertEqual(usvg.SERVICE.env, usvg_baseline)
 
+        gd = load_service("granite-docling")
+        gd_baseline = dict(gd.SERVICE.env)
+        gd.prepare_up(types.SimpleNamespace(
+            up_CT_GRANITE_DOCLING_GPU_MEM_UTIL="0.80",
+            up_CT_GRANITE_DOCLING_MTP_TOKENS="0",
+        ))
+        self.assertEqual(gd.SERVICE.env["CT_GRANITE_DOCLING_GPU_MEM_UTIL"], "0.80")
+        self.assertEqual(gd.SERVICE.env["CT_GRANITE_DOCLING_MTP_TOKENS"], "0")
+        gd.prepare_up(types.SimpleNamespace())
+        self.assertEqual(gd.SERVICE.env, gd_baseline)
+
         fc = load_service("firecrawl-local")
         fc_baseline = dict(fc.SERVICE.env)
         fc_hm = fc.SERVICE.high_mem
@@ -206,7 +217,7 @@ class RepoHygieneTest(unittest.TestCase):
             "qwen-flash", "deepseek-coder", "nemotron-transcribe",
             "nemotron-embed", "nemotron-rerank", "nemotron-lightning",
             "indextts", "qwen3-tts", "drama3", "tangoflux", "minimax-h3-image",
-            "r2-migrate", "firecrawl-local", "oxr", "liteparse",
+            "r2-migrate", "firecrawl-local", "oxr", "liteparse", "unlimited-svg", "granite-docling",
         ):
             alias = load_service(name).SERVICE.default_hostname
             self.assertTrue(alias and "." not in alias, (name, alias))

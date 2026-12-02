@@ -668,6 +668,12 @@ class GatewayRoutingAndCatalogTests(GatewayTestMixin, unittest.TestCase):
             self.assertIn(("POST", "/v1/chat/completions"), usvg_spec.allowed_v1_routes)
             self.assertIn("drive_path", usvg_spec.drive_forbidden_fields)
 
+            self.assertEqual(parse_slot_capacity(GATEWAY_RUNTIME_SPECS["granite-docling"], {"CT_GRANITE_DOCLING_MAX_NUM_SEQS": "8"}), 8)
+            gd_spec = GATEWAY_RUNTIME_SPECS["granite-docling"]
+            self.assertTrue(gd_spec.gateway_enabled)
+            self.assertIn(("POST", "/v1/chat/completions"), gd_spec.allowed_v1_routes)
+            self.assertIn("drive_path", gd_spec.drive_forbidden_fields)
+
 
 class GatewayTransportMultipartSecurityTests(GatewayTestMixin, unittest.TestCase):
     def test_expect_100_smuggling_size_limit_multipart_lossless_and_tool_exemptions(self):

@@ -41,6 +41,8 @@ colabllm oxr up                          # 默认 A100（SoMark OXR-1.0 文档�
 colabllm oxr parse ./document.pdf -O ./parsed
 colabllm liteparse up                    # 默认 A100（LiteParse + OCRia-1 / OCRia-nano-1 双模型文档解析，Web UI + API）
 colabllm liteparse parse ./document.pdf -O ./parsed
+colabllm granite-docling up              # 默认 L4（ibm-granite/granite-docling-v2-2b DocLang 解析，Workbench Web UI + API）
+colabllm granite-docling parse ./paper.pdf -o ./paper.md
 colabllm qwen3-tts up -i 2
 colabllm comfyui up
 colabllm ollama up --dry-run
@@ -325,6 +327,7 @@ GitHub Actions 在 Linux/macOS、Python 3.12/3.13/3.14 上运行本地测试、�
 | **Unlimited-SVG（`baidu/Unlimited-SVG` 图像转矢量 + Studio Web UI）** | `L4` | Caddy (Basic Auth + Bearer) | `https://unlimited-svg.example.com` | [docs/unlimited-svg.md](https://github.com/deluxebear/colabllm/blob/master/docs/unlimited-svg.md) |
 | **SoMark OXR-1.0（SoMark 兼容文档解析 + Demo）** | `A100` | Caddy (Basic Auth + Bearer + SoMark 表单 `api_key`) | `https://oxr.example.com` | [docs/oxr.md](https://github.com/deluxebear/colabllm/blob/master/docs/oxr.md) |
 | **LiteParse（OCRia-1 + OCRia-nano-1 双模型解析 + Web UI）** | `A100` / `CPU` | Caddy (Basic Auth + Bearer) | `https://liteparse.example.com` | [docs/liteparse.md](https://github.com/deluxebear/colabllm/blob/master/docs/liteparse.md) |
+| **Granite Docling V2 2B（`ibm-granite/granite-docling-v2-2b` + Workbench Web UI）** | `L4` | Caddy (Basic Auth + Bearer) | `https://granite-docling.example.com` | [docs/granite-docling.md](https://github.com/deluxebear/colabllm/blob/master/docs/granite-docling.md) |
 | **LongCat-Video-Avatar 1.5** | `G4` | Caddy (Basic Auth + Bearer) | `https://longcat-avatar.example.com` | [docs/longcat-avatar.md](https://github.com/deluxebear/colabllm/blob/master/docs/longcat-avatar.md) |
 | **LongCat-Video** | `G4` | Caddy (Basic Auth + Bearer) | `https://longcat-video.example.com` | [docs/longcat-video.md](https://github.com/deluxebear/colabllm/blob/master/docs/longcat-video.md) |
 | **Openjutsu (MiniMax H3 Video Studio)** | `G4` | Caddy (Basic Auth + Bearer) | `https://openjutsu.example.com` | [docs/openjutsu.md](https://github.com/deluxebear/colabllm/blob/master/docs/openjutsu.md) |

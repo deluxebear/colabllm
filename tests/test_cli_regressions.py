@@ -39,8 +39,9 @@ class CliRegressionTest(unittest.TestCase):
         self.assertEqual(result.exception.code, 0)
 
     def test_public_help_lists_business_commands(self):
-        expected = {'qwen3-tts': 'tts', 'indextts': 'tts', 'unlimited-ocr': 'ocr', 'unlimited-svg': 'convert', 'oxr': 'parse',
-                    'liteparse': 'parse', 'longcat-avatar': 'generate', 'openjutsu': 'swap', 'comfyui': 'pull-workflow',
+        expected = {'qwen3-tts': 'tts', 'indextts': 'tts', 'unlimited-ocr': 'ocr', 'unlimited-svg': 'convert',
+                    'granite-docling': 'parse', 'oxr': 'parse', 'liteparse': 'parse',
+                    'longcat-avatar': 'generate', 'openjutsu': 'swap', 'comfyui': 'pull-workflow',
                     'nemotron-transcribe': 'transcribe', 'nemotron-embed': 'embed',
                     'nemotron-rerank': 'rerank', 'nemotron-lightning': 'chat'}
         with tempfile.TemporaryDirectory() as home:

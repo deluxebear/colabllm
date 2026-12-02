@@ -32,7 +32,7 @@ _CATEGORIES: dict[str, set[str]] = {
     "image": {"minimax-h3-image", "flux-klein", "qwen-image", "unlimited-svg"},
     "audio": {"qwen3-tts", "indextts", "drama3", "tangoflux", "nemotron-transcribe"},
     "video": {"comfyui", "openjutsu", "longcat-video", "longcat-avatar", "unsloth-studio"},
-    "ocr": {"unlimited-ocr", "oxr", "liteparse"},
+    "ocr": {"unlimited-ocr", "oxr", "liteparse", "granite-docling"},
 }
 
 CATEGORY_LABELS: dict[str, str] = {
@@ -54,6 +54,7 @@ WEB_UI_SERVICES = {
     "unlimited-svg",
     "oxr",
     "liteparse",
+    "granite-docling",
     "r2-migrate",
     "kaggle-web-probe",
     *LLAMA_SERVER_SERVICES,
