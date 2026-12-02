@@ -1,4 +1,5 @@
 import { initCopilotStudio } from "./copilot.js";
+import { initCustomControls } from "./ui_controls.js";
 
 const csrfMeta = document.querySelector('meta[name="colabllm-csrf"]');
 const readOnlyMeta = document.querySelector('meta[name="colabllm-readonly"]');
@@ -5060,6 +5061,7 @@ function initInteractions() {
 }
 
 async function main() {
+  initCustomControls();
   setupFeatureFallbacks();
   initTheme();
   initNavigation();

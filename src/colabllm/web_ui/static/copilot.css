@@ -26,7 +26,7 @@
 .ck-field {
   display: grid;
   gap: 4px;
-  min-inline-size: 160px;
+  min-inline-size: 0;
   flex: 1 1 200px;
 }
 
@@ -42,9 +42,13 @@
 }
 
 .ck-field label {
-  font-size: 0.82rem;
+  font-size: 0.8125rem;
   font-weight: 600;
   color: var(--text-muted);
+}
+
+.ck-params-pane .ck-field {
+  min-inline-size: 0;
 }
 
 .ck-field input,
@@ -153,18 +157,18 @@
 /* 3-pane Copilot Chat workspace */
 .ck-chat-workspace {
   display: grid;
-  grid-template-columns: 248px minmax(0, 1fr) 292px;
-  gap: 14px;
+  grid-template-columns: 236px minmax(0, 1fr) 316px;
+  gap: 12px;
   align-items: stretch;
   min-block-size: 560px;
 }
 
 .ck-chat-workspace.hide-threads {
-  grid-template-columns: minmax(0, 1fr) 292px;
+  grid-template-columns: minmax(0, 1fr) 316px;
 }
 
 .ck-chat-workspace.hide-params {
-  grid-template-columns: 248px minmax(0, 1fr);
+  grid-template-columns: 236px minmax(0, 1fr);
 }
 
 .ck-chat-workspace.hide-threads.hide-params {
@@ -290,12 +294,19 @@
 .ck-endpoint-pick {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
+  min-inline-size: 0;
 }
 
 .ck-endpoint-pick label {
-  font-size: 0.8rem;
+  font-size: 0.8125rem;
   color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.ck-endpoint-pick .cl-select {
+  min-inline-size: 210px;
 }
 
 /* Welcome & Starter Suggestion Pills */
@@ -493,15 +504,13 @@ details.ck-tool-card > summary::-webkit-details-marker {
 details.ck-accordion > summary::before,
 details.ck-reasoning-card > summary::before,
 details.ck-tool-card > summary::before {
-  content: "▸";
-  display: inline-block;
-  font-size: 0.8em;
+  display: none;
 }
 
 details.ck-accordion[open] > summary::before,
 details.ck-reasoning-card[open] > summary::before,
 details.ck-tool-card[open] > summary::before {
-  rotate: 90deg;
+  display: none;
 }
 
 details.ck-accordion::details-content,
@@ -673,8 +682,8 @@ textarea.ck-autosize {
 .ck-two-col {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-  align-items: end;
+  gap: 10px;
+  align-items: start;
 }
 
 .ck-tools-list {

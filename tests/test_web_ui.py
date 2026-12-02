@@ -1720,12 +1720,15 @@ sys.exit(2)
         styles_css = (static_dir / 'styles.css').read_text(encoding='utf-8')
         copilot_css = (static_dir / 'copilot.css').read_text(encoding='utf-8')
         app_js = (static_dir / 'app.js').read_text(encoding='utf-8')
+        ui_controls_js = (static_dir / 'ui_controls.js').read_text(encoding='utf-8')
         copilot_js = (static_dir / 'copilot.js').read_text(encoding='utf-8')
         copilot_studios_js = (static_dir / 'copilot_studios.js').read_text(encoding='utf-8')
 
-        for js_name, js_src in (('app.js', app_js), ('copilot.js', copilot_js), ('copilot_studios.js', copilot_studios_js)):
+        for js_name, js_src in (('app.js', app_js), ('ui_controls.js', ui_controls_js), ('copilot.js', copilot_js), ('copilot_studios.js', copilot_studios_js)):
             for forbidden_sink in ('innerHTML', 'outerHTML', 'insertAdjacentHTML', 'document.write'):
                 self.assertNotIn(forbidden_sink, js_src, f'{js_name} must not contain {forbidden_sink}')
+        self.assertIn('cl-select', ui_controls_js)
+        self.assertIn('cl-switch', ui_controls_js)
 
         self.assertIn('id="logs-copy-btn"', index_html)
         self.assertIn('id="accounts-usage-refresh-btn"', index_html)

@@ -43,7 +43,7 @@ def _inspect_wheel(wheel: Path) -> tuple[list[str], list[str]]:
             assert f'colabllm/gateway_runtime/{gw_mod}' in names, f'Missing gateway_runtime/{gw_mod}'
         for lib_mod in ('local_daemon.py', 'instance_discovery.py', 'runtime_core.py', 'kaggle_accounts.py', 'kagglesvc.py', 'kaggle_ws.py', 'mux.py'):
             assert f'colabllm/lib/{lib_mod}' in names, f'Missing lib/{lib_mod}'
-        for asset in ('index.html', 'styles.css', 'copilot.css', 'app.js', 'copilot.js', 'copilot_studios.js', 'favicon.svg'):
+        for asset in ('index.html', 'styles.css', 'copilot.css', 'app.js', 'ui_controls.js', 'copilot.js', 'copilot_studios.js', 'favicon.svg'):
             assert f'colabllm/web_ui/static/{asset}' in names, f'Missing web_ui static asset: {asset}'
         assert any(n.endswith('/licenses/LICENSE') or n.endswith('/LICENSE') for n in names), 'Missing LICENSE in wheel'
         meta_files = [n for n in names if n.endswith('.dist-info/METADATA')]
@@ -94,7 +94,7 @@ def _inspect_sdist(sdist: Path) -> tuple[list[str], list[str]]:
             assert any(n.endswith(f'/src/colabllm/gateway_runtime/{gw_mod}') for n in names), f'Missing gateway_runtime/{gw_mod} in sdist'
         for lib_mod in ('local_daemon.py', 'instance_discovery.py', 'runtime_core.py', 'kaggle_accounts.py', 'kagglesvc.py', 'kaggle_ws.py', 'mux.py'):
             assert any(n.endswith(f'/src/colabllm/lib/{lib_mod}') for n in names), f'Missing lib/{lib_mod} in sdist'
-        for asset in ('index.html', 'styles.css', 'copilot.css', 'app.js', 'copilot.js', 'copilot_studios.js', 'favicon.svg'):
+        for asset in ('index.html', 'styles.css', 'copilot.css', 'app.js', 'ui_controls.js', 'copilot.js', 'copilot_studios.js', 'favicon.svg'):
             assert any(n.endswith(f'/src/colabllm/web_ui/static/{asset}') for n in names), f'Missing web_ui static asset in sdist: {asset}'
         assert any(n.endswith('/LICENSE') for n in names), 'Missing LICENSE in sdist'
         pkg_infos = [n for n in names if n.endswith('/PKG-INFO')]

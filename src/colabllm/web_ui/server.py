@@ -36,6 +36,7 @@ STATIC_FILES: dict[str, str] = {
     "styles.css": "text/css; charset=utf-8",
     "copilot.css": "text/css; charset=utf-8",
     "app.js": "application/javascript; charset=utf-8",
+    "ui_controls.js": "application/javascript; charset=utf-8",
     "copilot.js": "application/javascript; charset=utf-8",
     "copilot_studios.js": "application/javascript; charset=utf-8",
     "favicon.svg": "image/svg+xml",
