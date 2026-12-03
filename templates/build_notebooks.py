@@ -1747,6 +1747,346 @@ ct_watchdog(
 )
 '''
 
+# --------------------------------------------------------------------------- inkling-2-mini (G4 default / H100 / A100 / L4 / T4, llama.cpp b12948, unsloth-UD-Q8_K_XL + DSpark, full 1M ctx + BF16 vision)
+INKLING_2_MINI_CFG = dict(name="inkling-2-mini", service_port=8000, auth="builtin", public_port=8000,
+                          health_path="/health", ready_timeout=2400)
+
+INKLING_2_MINI_SETUP = (
+    r'''# @title 1. Setup -- parallel llama.cpp b12948 CUDA cache + Inkling-2-Mini GGUF + DSpark draft + BF16 mmproj + 1M plan
+import importlib
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+INKLING_SETUP_OK = False
+INKLING_WORK = Path(os.environ.get("CT_INKLING_WORK_DIR", "/content/inkling-2-mini"))
+INKLING_WORK.mkdir(parents=True, exist_ok=True)
+(INKLING_WORK / "inkling_2_mini_runtime.py").write_text('''
+    + repr((ROOT / "src/colabllm/lib/inkling_2_mini_runtime.py").read_text())
+    + r''', encoding="utf-8")
+if str(INKLING_WORK) not in sys.path:
+    sys.path.insert(0, str(INKLING_WORK))
+importlib.invalidate_caches()
+sys.modules.pop("inkling_2_mini_runtime", None)
+
+from inkling_2_mini_runtime import (
+    DEFAULT_ALIAS,
+    DEFAULT_DSPARK_DRAFT_MAX,
+    DEFAULT_DSPARK_MODE,
+    DEFAULT_LLAMA_COMMIT,
+    DEFAULT_LLAMA_REPO,
+    DEFAULT_QUANT,
+    DEFAULT_REPO,
+    build_server_args,
+    detect_gpu_info,
+    detect_host_ram_mib,
+    estimate_kv_cache_mib,
+    looks_like_oom,
+    plan_hardware_config,
+    prepare_llama_runtime,
+    stage_model_and_sidecars,
+    write_json_atomic,
+)
+
+def iklog(msg):
+    print(time.strftime("[%F %T] [inkling-2-mini] ") + msg, flush=True)
+
+if MOUNT_DRIVE and not Path("/content/drive/MyDrive").is_dir():
+    raise RuntimeError("Drive is not mounted. Run via `colabllm inkling-2-mini up`.")
+
+SERVICE_DIR = Path(DATA_DIR)
+SERVICE_DIR.mkdir(parents=True, exist_ok=True)
+DRIVE_BACKUP_ROOT = (
+    Path(os.environ.get("CT_INKLING_MODEL_ROOT", "/content/drive/MyDrive/models"))
+    if (MOUNT_DRIVE and Path("/content/drive/MyDrive").is_dir())
+    else None
+)
+INKLING_RUNTIME_CACHE = (
+    (DRIVE_BACKUP_ROOT / ".runtimes" / "llama.cpp")
+    if DRIVE_BACKUP_ROOT is not None
+    else (SERVICE_DIR / "runtime-cache")
+)
+
+CFG = {
+    "repo": os.environ.get("CT_INKLING_REPO", DEFAULT_REPO),
+    "quant": os.environ.get("CT_INKLING_QUANT", DEFAULT_QUANT),
+    "alias": os.environ.get("CT_INKLING_ALIAS", DEFAULT_ALIAS),
+    "context": os.environ.get("CT_INKLING_CONTEXT", "auto"),
+    "cache_type": os.environ.get("CT_INKLING_CACHE_TYPE", "q8_0"),
+    "parallel": int(os.environ.get("CT_INKLING_PARALLEL", "1")),
+    "batch": int(os.environ.get("CT_INKLING_BATCH", "2048")),
+    "ubatch": int(os.environ.get("CT_INKLING_UBATCH", "512")),
+    "reasoning": os.environ.get("CT_INKLING_REASONING", "on"),
+    "enable_vision": os.environ.get("CT_INKLING_VISION", "1") != "0",
+    "dspark": os.environ.get("CT_INKLING_DSPARK", DEFAULT_DSPARK_MODE),
+    "dspark_draft_max": int(os.environ.get("CT_INKLING_DSPARK_DRAFT", str(DEFAULT_DSPARK_DRAFT_MAX))),
+    "llama_repo": os.environ.get("CT_LLAMA_REPO", DEFAULT_LLAMA_REPO),
+    "llama_commit": os.environ.get("CT_LLAMA_COMMIT", DEFAULT_LLAMA_COMMIT),
+}
+
+INKLING_GPU = detect_gpu_info()
+INKLING_RAM_MIB = detect_host_ram_mib()
+HW_PLAN = plan_hardware_config(
+    vram_mib=INKLING_GPU["vram_mib"],
+    ram_mib=INKLING_RAM_MIB,
+    quant=CFG["quant"],
+    requested_context=CFG["context"],
+    cache_type=CFG["cache_type"],
+    enable_vision=CFG["enable_vision"],
+    dspark=CFG["dspark"],
+    dspark_draft_max=CFG["dspark_draft_max"],
+    parallel=CFG["parallel"],
+    batch=CFG["batch"],
+    ubatch=CFG["ubatch"],
+)
+iklog(
+    f"Hardware plan: gpu={INKLING_GPU['name']} ({INKLING_GPU['vram_mib']} MiB VRAM, sm_{INKLING_GPU['cuda_arch'] or 'cpu'}) "
+    f"ram={INKLING_RAM_MIB} MiB -> mode={HW_PLAN['mode']} quant={HW_PLAN['quant']} dspark={HW_PLAN['enable_dspark']} "
+    f"context={HW_PLAN['context']} (kv={HW_PLAN['cache_type']} {HW_PLAN['kv_cache_mib']} MiB, "
+    f"vram_headroom={HW_PLAN['estimated_vram_headroom_mib']} MiB)"
+)
+
+with ThreadPoolExecutor(max_workers=2) as _pool:
+    _f_runtime = _pool.submit(
+        prepare_llama_runtime,
+        work_dir=INKLING_WORK,
+        cache_root=INKLING_RUNTIME_CACHE,
+        llama_repo=CFG["llama_repo"],
+        llama_commit=CFG["llama_commit"],
+        gpu_info=INKLING_GPU,
+        log=iklog,
+    )
+    _f_model = _pool.submit(
+        stage_model_and_sidecars,
+        repo=CFG["repo"],
+        quant=HW_PLAN["quant"],
+        enable_vision=CFG["enable_vision"],
+        enable_dspark=HW_PLAN["enable_dspark"],
+        work_dir=INKLING_WORK,
+        drive_backup_root=DRIVE_BACKUP_ROOT,
+        log=iklog,
+    )
+    while not (_f_runtime.done() and _f_model.done()):
+        for _fut in (_f_runtime, _f_model):
+            if _fut.done() and _fut.exception():
+                raise _fut.exception()
+        _free_gb = shutil.disk_usage(INKLING_WORK).free / 1e9
+        iklog(
+            f"Preparation heartbeat | build={'done' if _f_runtime.done() else 'running'} "
+            f"model={'done' if _f_model.done() else 'running'} | free_ssd={_free_gb:.1f} GB"
+        )
+        time.sleep(25)
+    BIN_DIR, LLAMA_ENV, PINNED_COMMIT = _f_runtime.result()
+    MODEL_PATH, PROJECTOR_PATH, DSPARK_PATH = _f_model.result()
+
+if DSPARK_PATH is None:
+    HW_PLAN["enable_dspark"] = False
+
+INKLING_SETUP_OK = True
+iklog(f"Setup complete: commit={PINNED_COMMIT[:10]} model={MODEL_PATH} projector={PROJECTOR_PATH} dspark={DSPARK_PATH}")
+'''
+)
+
+INKLING_2_MINI_SERVICE = r'''# @title 2. Service -- llama-server on 127.0.0.1 (Inkling-2-Mini 26.4B Looped MoE + DSpark + BF16 vision)
+if not globals().get("INKLING_SETUP_OK"):
+    raise RuntimeError("inkling-2-mini setup cell failed before completing model/runtime preparation; check traceback above.")
+
+KEY_FILE = INKLING_WORK / "api_key.txt"
+KEY_FILE.write_text(API_TOKEN + "\n", encoding="utf-8")
+KEY_FILE.chmod(0o600)
+SPAWN_LOG_OFFSET = 0
+
+def start_service():
+    global SPAWN_LOG_OFFSET
+    subprocess.run(["pkill", "-f", str(BIN_DIR / "llama-server")], check=False, timeout=15)
+    args = build_server_args(
+        server_bin=BIN_DIR / "llama-server",
+        model_path=MODEL_PATH,
+        alias=CFG["alias"],
+        port=SERVICE_PORT,
+        key_file=KEY_FILE,
+        plan=HW_PLAN,
+        projector_path=PROJECTOR_PATH,
+        dspark_path=DSPARK_PATH,
+        reasoning=CFG["reasoning"],
+    )
+    SPAWN_LOG_OFFSET = ct_log_size("llama-server")
+    iklog(
+        f"Starting llama-server on 127.0.0.1:{SERVICE_PORT} | quant={HW_PLAN['quant']} ctx={HW_PLAN['context']} "
+        f"dspark={bool(DSPARK_PATH and HW_PLAN.get('enable_dspark'))}(n={HW_PLAN.get('dspark_draft_max')}) "
+        f"mode={HW_PLAN['mode']} kv={HW_PLAN['cache_type']} "
+        f"batch={HW_PLAN['batch']}/{HW_PLAN['ubatch']} reasoning={CFG['reasoning']}"
+    )
+    return ct_spawn("llama-server", args, env=LLAMA_ENV)
+
+PROCS["service"] = (start_service(), start_service)
+'''
+
+INKLING_2_MINI_KEEPALIVE = r'''# @title 5. Ready + keep-alive -- auto-stepdown context on OOM, verify auth/context/vision, smoke completion & supervise
+if not globals().get("INKLING_SETUP_OK") or "service" not in PROCS:
+    raise RuntimeError("inkling-2-mini service did not start because an earlier notebook cell failed; see traceback above.")
+
+BROWSER_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36"
+
+def http_json(url, key=None, payload=None, timeout=15):
+    headers = {"Content-Type": "application/json", "User-Agent": BROWSER_UA}
+    if key is not None:
+        headers["Authorization"] = "Bearer " + key
+    req = urllib.request.Request(
+        url,
+        headers=headers,
+        data=None if payload is None else json.dumps(payload).encode("utf-8"),
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as err:
+        return err.code, {}
+
+def auth_check(base, key):
+    for candidate, expected in ((None, 401), ("invalid-deployment-test-key", 401), (key, 200)):
+        code, _ = http_json(base + "/v1/models", candidate)
+        if code != expected:
+            raise RuntimeError(f"Authentication test failed on {base}: expected {expected}, got {code}")
+
+LOCAL_BASE = f"http://127.0.0.1:{SERVICE_PORT}"
+ctx_fallback = [786_432, 524_288, 262_144, 196_608, 131_072, 65_536, 32_768]
+ctx_idx = 0
+deadline = time.monotonic() + 900
+last_notice = 0.0
+
+while time.monotonic() < deadline:
+    proc = PROCS["service"][0]
+    if proc.poll() is not None:
+        recent_log = ct_log_since("llama-server", SPAWN_LOG_OFFSET)
+        if HW_PLAN.get("context_auto") and ctx_idx < len(ctx_fallback) and looks_like_oom(recent_log):
+            prev_ctx = HW_PLAN["context"]
+            while ctx_idx < len(ctx_fallback) and ctx_fallback[ctx_idx] >= prev_ctx:
+                ctx_idx += 1
+            if ctx_idx < len(ctx_fallback):
+                next_ctx = ctx_fallback[ctx_idx]
+                ctx_idx += 1
+                HW_PLAN["context"] = next_ctx
+                HW_PLAN["kv_cache_mib"] = estimate_kv_cache_mib(
+                    next_ctx, HW_PLAN["cache_type"], HW_PLAN["parallel"], enable_dspark=bool(HW_PLAN.get("enable_dspark"))
+                )
+                iklog(f"Startup OOM at ctx={prev_ctx}; stepping down to ctx={next_ctx} and retrying")
+                PROCS["service"] = (start_service(), start_service)
+                continue
+        if HW_PLAN.get("enable_dspark") and str(CFG.get("dspark", "auto")).lower() == "auto":
+            HW_PLAN["enable_dspark"] = False
+            HW_PLAN["kv_cache_mib"] = estimate_kv_cache_mib(
+                HW_PLAN["context"], HW_PLAN["cache_type"], HW_PLAN["parallel"], enable_dspark=False
+            )
+            iklog("llama-server exited during DSpark draft startup in auto mode; retrying without DSpark draft:\n" + recent_log[-500:])
+            PROCS["service"] = (start_service(), start_service)
+            continue
+        raise RuntimeError("llama-server exited during load:\n" + ct_tail("llama-server", 60))
+    try:
+        if http_json(LOCAL_BASE + "/health", API_TOKEN, timeout=10)[0] == 200:
+            break
+    except (OSError, ValueError):
+        pass
+    if time.monotonic() - last_notice > 30:
+        iklog(
+            f"Waiting for model load / warmup (quant={HW_PLAN['quant']}, dspark={HW_PLAN.get('enable_dspark')}, ctx={HW_PLAN['context']}) | "
+            f"GPU: {ct_gpu_stat('memory.used,memory.total,utilization.gpu')}"
+        )
+        last_notice = time.monotonic()
+    time.sleep(4)
+else:
+    raise RuntimeError("Model load timeout:\n" + ct_tail("llama-server", 60))
+
+auth_check(LOCAL_BASE, API_TOKEN)
+code, props = http_json(LOCAL_BASE + "/props", API_TOKEN, timeout=20)
+allocated = (props.get("default_generation_settings") or {}).get("n_ctx")
+if code != 200 or allocated != HW_PLAN["context"]:
+    raise RuntimeError(f"Actual context ({allocated}) differs from requested context ({HW_PLAN['context']})")
+vision_enabled = bool((props.get("modalities") or {}).get("vision", False))
+if PROJECTOR_PATH is not None and HW_PLAN.get("enable_vision", True) and not vision_enabled:
+    raise RuntimeError("Vision projector configured but server does not advertise vision")
+dspark_active = bool(DSPARK_PATH is not None and HW_PLAN.get("enable_dspark", False))
+iklog(
+    f"Local verified: auth=401/401/200, quant={HW_PLAN['quant']}, dspark={dspark_active}, n_ctx={allocated}, "
+    f"vision={vision_enabled}, mode={HW_PLAN['mode']}, kv={HW_PLAN['cache_type']}"
+)
+
+# Public endpoint verification (DNS/edge propagation can take a few seconds)
+ct_public_gate(
+    PUBLIC_URL,
+    lambda: http_json(PUBLIC_URL + "/v1/models", API_TOKEN, timeout=15)[0],
+    lambda: auth_check(PUBLIC_URL, API_TOKEN),
+    iklog,
+    timeout=180,
+    interval=8,
+)
+smoke_payload = {
+    "model": CFG["alias"],
+    "messages": [{"role": "user", "content": "只输出四个字：部署成功"}],
+    "max_tokens": 128,
+    "temperature": 0,
+}
+code, resp = http_json(PUBLIC_URL + "/v1/chat/completions", API_TOKEN, smoke_payload, timeout=120)
+if code != 200:
+    raise RuntimeError(f"Public smoke completion failed: HTTP {code}")
+msg_obj = ((resp.get("choices") or [{}])[0].get("message") or {})
+reply = msg_obj.get("content") or msg_obj.get("reasoning_content") or ""
+iklog(f"PUBLIC VERIFIED: {PUBLIC_URL}/v1 | quant={HW_PLAN['quant']} | dspark={dspark_active} | n_ctx={allocated} | reply={reply.strip()[:60]!r}")
+
+ver_rec = {
+    "service": SERVICE,
+    "verified_at": time.strftime("%FT%T%z"),
+    "base_url": PUBLIC_URL + "/v1",
+    "repo": HW_PLAN.get("resolved_repo") or CFG["repo"],
+    "quant": HW_PLAN["quant"],
+    "alias": CFG["alias"],
+    "mode": HW_PLAN["mode"],
+    "cache_type": HW_PLAN["cache_type"],
+    "context_allocated": allocated,
+    "vision_enabled": vision_enabled,
+    "dspark_enabled": dspark_active,
+    "dspark_draft_max": HW_PLAN.get("dspark_draft_max"),
+    "reply": reply[:120],
+}
+write_json_atomic(SERVICE_DIR / "last-verification.json", ver_rec)
+write_json_atomic(SERVICE_DIR / f"last-verification-{SERVICE}.json", ver_rec)
+
+print(f"{SERVICE} is up: {PUBLIC_URL} (quant={HW_PLAN['quant']}, dspark={dspark_active}, n_ctx={allocated})")
+print("CT_READY", flush=True)
+
+def inkling_heartbeat(uptime):
+    gpu_mem = ct_gpu_stat("memory.used,memory.total,utilization.gpu")
+    status_rec = {
+        "service": SERVICE,
+        "kernel_pid": os.getpid(),
+        "server_pid": PROCS["service"][0].pid,
+        "tunnel_pid": PROCS[TUNNEL_PROCESS_KEY][0].pid,
+        "quant": HW_PLAN["quant"],
+        "dspark_enabled": dspark_active,
+        "context": HW_PLAN["context"],
+        "mode": HW_PLAN["mode"],
+        "cache_type": HW_PLAN["cache_type"],
+        "alias": CFG["alias"],
+        "url": PUBLIC_URL + "/v1",
+        "updated_at": time.strftime("%FT%T%z"),
+        "uptime_sec": uptime,
+        "gpu_memory": gpu_mem,
+    }
+    try:
+        write_json_atomic(SERVICE_DIR / "last-status.json", status_rec)
+        write_json_atomic(SERVICE_DIR / f"last-status-{SERVICE}.json", status_rec)
+    except OSError:
+        pass
+    iklog(f"heartbeat | up={uptime}s | quant={HW_PLAN['quant']} | dspark={dspark_active} | n_ctx={HW_PLAN['context']} | GPU: {gpu_mem}")
+
+ct_watchdog(
+    lambda: http_json(LOCAL_BASE + "/health", API_TOKEN, timeout=10)[0] == 200,
+    start_service,
+    iklog,
+    log_name="llama-server",
+    heartbeat=inkling_heartbeat,
+)
+'''
+
 # --------------------------------------------------------------------------- comfyui (Caddy auth + ComfyUI-Manager)
 COMFYUI_CFG = dict(name="comfyui", service_port=8188, auth="caddy", public_port=18080,
                    health_path="/system_stats", ready_timeout=2400)
@@ -5935,6 +6275,486 @@ ct_watchdog(
 )
 '''
 
+# --------------------------------------------------------------------------- ming-layer (G4 / H100 · inclusionAI/Ming-Image-0.2-Design-Layer + Layer Studio Web UI behind Caddy)
+MING_LAYER_CFG = dict(
+    name="ming-layer",
+    service_port=8000,
+    auth="caddy",
+    public_port=18080,
+    health_path="/health",
+    ready_timeout=3600,
+    extra={
+        "CT_MING_LAYER_MODEL": "inclusionAI/Ming-Image-0.2-Design-Layer",
+        "CT_MING_LAYER_ALIAS": "Ming-Image-0.2-Design-Layer",
+        "CT_MING_LAYER_VLLM_PORT": "8090",
+        "CT_MING_LAYER_ATTN_BACKEND": "AUTO",
+        "CT_MING_LAYER_CACHE_BACKEND": "none",
+        "CT_MING_LAYER_STAGE0_GPU_MEM": "",
+        "CT_MING_LAYER_EAGER": "0",
+        "CT_MING_LAYER_CPU_OFFLOAD": "0",
+    },
+)
+
+MING_LAYER_SETUP = r'''# @title 1. Setup -- install vLLM-Omni 0.34.0 + download Ming-Image-0.2-Design-Layer (65 GB) to local SSD
+import os, re, shutil, subprocess, sys, time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+MODEL_REPO = os.environ.get("CT_MING_LAYER_MODEL", "inclusionAI/Ming-Image-0.2-Design-Layer").strip() or "inclusionAI/Ming-Image-0.2-Design-Layer"
+MODEL_ALIAS = os.environ.get("CT_MING_LAYER_ALIAS", "Ming-Image-0.2-Design-Layer").strip() or "Ming-Image-0.2-Design-Layer"
+MODEL_REVISION = os.environ.get("CT_MING_LAYER_REVISION", "").strip()
+
+VLLM_VERSION = "0.34.0"
+VLLM_PORT = int(os.environ.get("CT_MING_LAYER_VLLM_PORT", "8090"))
+VLLM_URL = f"http://127.0.0.1:{VLLM_PORT}/v1"
+ATTN_BACKEND = (os.environ.get("CT_MING_LAYER_ATTN_BACKEND", "AUTO").strip() or "AUTO").upper()
+CACHE_BACKEND = (os.environ.get("CT_MING_LAYER_CACHE_BACKEND", "none").strip() or "none").lower()
+FORCE_EAGER = os.environ.get("CT_MING_LAYER_EAGER", "0").strip() == "1"
+CPU_OFFLOAD = os.environ.get("CT_MING_LAYER_CPU_OFFLOAD", "0").strip() == "1"
+
+ML_WORK = Path("/content/ming-layer")
+VENV_DIR = ML_WORK / "venv"
+VENV_PY = str(VENV_DIR / "bin" / "python")
+MODEL_DIR = ML_WORK / "model" / MODEL_REPO.split("/")[-1]
+for _d in (ML_WORK, MODEL_DIR.parent):
+    _d.mkdir(parents=True, exist_ok=True)
+
+def mllog(msg):
+    print(time.strftime("[%F %T] [ming-layer] ") + msg, flush=True)
+
+_gpu_line = ct_gpu_stat("name,memory.total,compute_cap").splitlines()[0]
+if _gpu_line == "cpu/no-gpu":
+    raise RuntimeError("Ming-Image-0.2-Design-Layer requires an 80+ GiB NVIDIA BF16 GPU (G4 96GB / H100 / A100); got CPU runtime")
+_gpu_name, _gpu_mem, _gpu_cc = (x.strip() for x in _gpu_line.split(","))
+GPU_TOTAL_GIB = float(_gpu_mem.split()[0]) / 1024.0
+if float(_gpu_cc) < 8.0 or GPU_TOTAL_GIB < 76.0:
+    raise RuntimeError(
+        f"Ming-Image-0.2-Design-Layer (~60.7 GiB BF16 weights) requires >= 76 GiB Ampere+ GPU (G4/H100/A100 80GB); "
+        f"got {_gpu_name} ({GPU_TOTAL_GIB:.1f} GiB, sm{_gpu_cc})"
+    )
+GPU_INFO_STR = f"{_gpu_name} {GPU_TOTAL_GIB:.1f} GiB sm{_gpu_cc}"
+IS_HIGH_VRAM = GPU_TOTAL_GIB >= 90.0
+
+_stage0_raw = os.environ.get("CT_MING_LAYER_STAGE0_GPU_MEM", "").strip()
+STAGE0_GPU_MEM = float(_stage0_raw) if _stage0_raw else (0.43 if IS_HIGH_VRAM else 0.44)
+if not 0.30 <= STAGE0_GPU_MEM <= 0.70:
+    raise RuntimeError(f"CT_MING_LAYER_STAGE0_GPU_MEM must be within 0.30-0.70, got {STAGE0_GPU_MEM}")
+STAGE1_EAGER = FORCE_EAGER or (not IS_HIGH_VRAM)
+
+mllog(
+    f"Runtime: {GPU_INFO_STR} | model={MODEL_REPO} alias={MODEL_ALIAS} "
+    f"stage0_mem={STAGE0_GPU_MEM} stage1_eager={STAGE1_EAGER} cpu_offload={CPU_OFFLOAD} "
+    f"attn={ATTN_BACKEND} cache={CACHE_BACKEND}"
+)
+
+(ML_WORK / "colab_cache.py").write_text(__ML_CACHE_SOURCE__, encoding="utf-8")
+sys.path.insert(0, str(ML_WORK))
+from colab_cache import restore_cache, save_cache
+
+CACHE_KEY = f"ming-layer-vllm-{VLLM_VERSION}-py312-sm{_gpu_cc.replace('.', '')}"
+CACHE_ARCHIVES = Path(DATA_DIR) / "cache-archives"
+CACHE_DIRS = {name: ML_WORK / name for name in ("vllm-cache", "triton-cache", "flashinfer-cache", "inductor-cache")}
+CACHE_ENV = {
+    "VLLM_CACHE_ROOT": str(CACHE_DIRS["vllm-cache"]),
+    "TRITON_CACHE_DIR": str(CACHE_DIRS["triton-cache"]),
+    "FLASHINFER_WORKSPACE_BASE": str(CACHE_DIRS["flashinfer-cache"]),
+    "TORCHINDUCTOR_CACHE_DIR": str(CACHE_DIRS["inductor-cache"]),
+}
+for _local in CACHE_DIRS.values():
+    _local.mkdir(parents=True, exist_ok=True)
+    try:
+        restore_cache(_local, Path(DATA_DIR) / _local.name, CACHE_ARCHIVES, CACHE_KEY, mllog)
+    except (OSError, ValueError) as err:
+        mllog(f"Cache restore warning ({_local.name}): {err}; continuing")
+
+if not shutil.which("uv"):
+    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-U", "uv"], check=True)
+UV = shutil.which("uv") or "uv"
+
+def run_logged(cmd, log_path, env=None, cwd=None):
+    with open(log_path, "a", encoding="utf-8") as f:
+        f.write(f"\n$ {' '.join(str(x) for x in cmd)}\n")
+        f.flush()
+        res = subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT, env=env, cwd=cwd, text=True)
+    if res.returncode != 0:
+        tail = "".join(open(log_path, errors="replace").readlines()[-45:])
+        raise RuntimeError(f"Command failed ({res.returncode}): {' '.join(str(x) for x in cmd[:5])}\n{tail}")
+
+def prepare_env():
+    env_log = ML_WORK / "env-setup.log"
+    marker = VENV_DIR / ".ct_ml_vllm_ready"
+    sig = f"vllm=={VLLM_VERSION} vllm-omni=={VLLM_VERSION} pillow>=10,<14 py312\n"
+    if marker.is_file() and marker.read_text() == sig and Path(VENV_PY).is_file():
+        if subprocess.run([VENV_PY, "-c", "import vllm, vllm_omni, PIL"], capture_output=True, timeout=300).returncode == 0:
+            mllog(f"Reusing existing vllm=={VLLM_VERSION} + vllm-omni=={VLLM_VERSION} virtualenv")
+            return VENV_DIR
+    mllog(f"Installing vllm=={VLLM_VERSION} + vllm-omni=={VLLM_VERSION} (log: {env_log})...")
+    run_logged([UV, "venv", "--python", "3.12", "--seed", "--clear", str(VENV_DIR)], env_log)
+    run_logged(
+        [
+            UV, "pip", "install", "--python", VENV_PY,
+            f"vllm=={VLLM_VERSION}",
+            f"vllm-omni=={VLLM_VERSION}",
+            "pillow>=10.0.0,<14.0.0",
+        ],
+        env_log,
+    )
+    marker.write_text(sig, encoding="utf-8")
+    mllog(f"vllm=={VLLM_VERSION} + vllm-omni=={VLLM_VERSION} virtualenv ready")
+    return VENV_DIR
+
+REQUIRED_ML_FILES = (
+    "config.json",
+    "mllm/config.json",
+    "mlp/config.json",
+    "scheduler/scheduler_config.json",
+    "transformer/config.json",
+    "vae/config.json",
+)
+
+def _model_complete():
+    if not MODEL_DIR.is_dir():
+        return False
+    for rel in REQUIRED_ML_FILES:
+        p = MODEL_DIR / rel
+        if not p.is_file() or p.stat().st_size == 0:
+            return False
+    shards = sorted(MODEL_DIR.rglob("*.safetensors"))
+    if not shards:
+        return False
+    total_bytes = 0
+    for sp in shards:
+        if not sp.is_file() or sp.stat().st_size == 0:
+            return False
+        with sp.open("rb") as handle:
+            if handle.read(64).startswith(b"version https://git-lfs"):
+                return False
+        total_bytes += sp.stat().st_size
+    return total_bytes > 55_000_000_000
+
+def _cleanup_hf_temp():
+    for p in ("/root/.cache/huggingface/xet", "/root/.cache/huggingface/hub", str(MODEL_DIR / ".cache")):
+        shutil.rmtree(p, ignore_errors=True)
+
+def prepare_model():
+    dl_log = ML_WORK / "model-download.log"
+    marker = MODEL_DIR / ".ct_model_ready"
+    want_tag = f"{MODEL_REPO}@{MODEL_REVISION or 'main'}"
+    if marker.is_file() and marker.read_text().strip() == want_tag and _model_complete():
+        mllog(f"Reusing local SSD weights at {MODEL_DIR}")
+        return MODEL_DIR
+    _cleanup_hf_temp()
+    free_gb = shutil.disk_usage("/content").free / 1e9
+    mllog(f"Downloading {want_tag} -> local SSD {MODEL_DIR} (free SSD: {free_gb:.1f} GB; log: {dl_log})...")
+    dl_env = {**os.environ, "HF_XET_CHUNK_CACHE_SIZE_BYTES": "0", "HF_HUB_ENABLE_HF_TRANSFER": "0"}
+    dl_env.pop("HF_XET_HIGH_PERFORMANCE", None)
+    dl_code = (
+        "import sys; from huggingface_hub import snapshot_download; "
+        "kw = {'repo_id': sys.argv[1], 'local_dir': sys.argv[2], 'max_workers': 8, 'ignore_patterns': ['assets/*', '*.md']}; "
+        "kw.update({'revision': sys.argv[3]} if sys.argv[3] else {}); "
+        "snapshot_download(**kw)"
+    )
+    try:
+        run_logged(
+            [UV, "run", "--no-project", "--python", "3.12", "--with", "huggingface_hub[hf_xet]>=0.34",
+             "python", "-c", dl_code, MODEL_REPO, str(MODEL_DIR), MODEL_REVISION],
+            dl_log,
+            env=dl_env,
+        )
+    finally:
+        _cleanup_hf_temp()
+    if not _model_complete():
+        raise RuntimeError(f"Model download incomplete in {MODEL_DIR}")
+    marker.write_text(want_tag + "\n", encoding="utf-8")
+    total_gb = sum(p.stat().st_size for p in MODEL_DIR.rglob("*") if p.is_file()) / 1e9
+    mllog(f"Model ready on local SSD: {MODEL_DIR} ({total_gb:.2f} GB)")
+    return MODEL_DIR
+
+with ThreadPoolExecutor(max_workers=2) as pool:
+    f_env = pool.submit(prepare_env)
+    f_mod = pool.submit(prepare_model)
+    while not (f_env.done() and f_mod.done()):
+        for fut in (f_env, f_mod):
+            if fut.done() and fut.exception():
+                raise fut.exception()
+        free_gb = shutil.disk_usage("/content").free / 1e9
+        mllog(
+            f"Setup heartbeat | env={'done' if f_env.done() else 'running'} "
+            f"model={'done' if f_mod.done() else 'running'} | free_ssd={free_gb:.1f} GB"
+        )
+        time.sleep(25)
+    VENV_DIR = f_env.result()
+    MODEL_DIR = f_mod.result()
+
+MING_LAYER_SETUP_OK = True
+mllog(f"Setup complete: venv={VENV_DIR} model={MODEL_DIR} data={DATA_DIR}")
+'''.replace("__ML_CACHE_SOURCE__", repr((ROOT / "templates/colab_cache.py").read_text()))
+
+MING_LAYER_SERVICE = r'''# @title 2. Service -- vLLM-Omni Ming-Image-0.2-Design-Layer (:8090) + Layer Studio Web UI & PSD API (:8000, 127.0.0.1)
+if not globals().get("MING_LAYER_SETUP_OK"):
+    raise RuntimeError("Ming-Layer setup cell failed before completing staging; check traceback above.")
+
+(ML_WORK / "ming_layer_ui.py").write_text(__ML_UI_SOURCE__, encoding="utf-8")
+(ML_WORK / "ming_layer_app.py").write_text(__ML_APP_SOURCE__, encoding="utf-8")
+
+DEPLOY_YAML = ML_WORK / "ming_layer_deploy.yaml"
+DEPLOY_YAML.write_text(
+    f"""pipeline: ming_image
+async_chunk: false
+trust_remote_code: false
+distributed_executor_backend: mp
+dtype: bfloat16
+enable_prefix_caching: false
+
+stages:
+  - stage_id: 0
+    enforce_eager: true
+    tensor_parallel_size: 1
+    devices: "0"
+    gpu_memory_utilization: {STAGE0_GPU_MEM}
+    max_model_len: 8192
+    max_num_seqs: 1
+    output_connectors:
+      to_stage_1: shared_memory_connector
+    default_sampling_params:
+      max_tokens: 1
+      temperature: 0
+      seed: 42
+
+  - stage_id: 1
+    enforce_eager: {'true' if STAGE1_EAGER else 'false'}
+    diffusion_compile_granularity: regional
+    diffusion_compile_dynamic: true
+    enable_cpu_offload: {'true' if CPU_OFFLOAD else 'false'}
+    tensor_parallel_size: 1
+    devices: "0"
+    max_num_seqs: 1
+    input_connectors:
+      from_stage_0: shared_memory_connector
+    default_sampling_params:
+      seed: 42
+
+connectors:
+  shared_memory_connector:
+    name: SharedMemoryConnector
+
+edges:
+  - from: 0
+    to: 1
+    window_size: -1
+    max_inflight: 1
+
+platforms: {{}}
+""",
+    encoding="utf-8",
+)
+
+SERVED_NAMES = list(dict.fromkeys([m for m in (MODEL_REPO, MODEL_ALIAS, "ming-layer", "ming-image-0.2-design-layer") if m]))
+
+VLLM_ENV = {
+    **CACHE_ENV,
+    "PATH": f"{VENV_DIR}/bin:/usr/local/cuda/bin:{os.environ.get('PATH', '')}",
+    "VIRTUAL_ENV": str(VENV_DIR),
+    "CUDA_HOME": "/usr/local/cuda",
+    "VLLM_NO_USAGE_STATS": "1",
+    "DO_NOT_TRACK": "1",
+    "FLASHINFER_DISABLE_VERSION_CHECK": "1",
+    "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
+}
+
+VLLM_ARGS = [
+    str(VENV_DIR / "bin" / "vllm"), "serve", str(MODEL_DIR),
+    "--omni",
+    "--deploy-config", str(DEPLOY_YAML),
+    "--served-model-name", MODEL_REPO,
+    "--stage-init-timeout", "900",
+    "--host", "127.0.0.1",
+    "--port", str(VLLM_PORT),
+]
+if ATTN_BACKEND != "AUTO":
+    VLLM_ARGS.extend(["--diffusion-attention-backend", ATTN_BACKEND])
+if CACHE_BACKEND == "tea_cache":
+    VLLM_ARGS.extend(["--cache-backend", "tea_cache", "--cache-config", '{"rel_l1_thresh":0.13}'])
+elif CACHE_BACKEND == "cache_dit":
+    VLLM_ARGS.extend(["--cache-backend", "cache_dit", "--cache-config", '{"residual_diff_threshold":0.16}'])
+
+APP_ENV = {
+    "PYTHONUNBUFFERED": "1",
+    "CT_MING_LAYER_HOST": "127.0.0.1",
+    "CT_SERVICE_PORT": str(SERVICE_PORT),
+    "CT_DATA_DIR": str(DATA_DIR),
+    "CT_DRIVE_ROOT": "/content/drive/MyDrive",
+    "CT_MING_LAYER_WORK": str(ML_WORK),
+    "CT_MING_LAYER_VLLM_URL": VLLM_URL,
+    "CT_MING_LAYER_MODEL": MODEL_REPO,
+    "CT_MING_LAYER_ALIAS": MODEL_ALIAS,
+    "CT_GPU_DESC": GPU_INFO_STR,
+}
+
+for _name in ("service", "vllm"):
+    ct_stop_marked_proc(_name, timeout=30)
+subprocess.run(["pkill", "-f", f"port {VLLM_PORT}"], check=False)
+subprocess.run(["pkill", "-f", "ming_layer_app.py"], check=False)
+time.sleep(1)
+
+def start_vllm():
+    mllog(f"Starting vLLM-Omni Ming-Image-0.2-Design-Layer on 127.0.0.1:{VLLM_PORT} (attn={ATTN_BACKEND}, cache={CACHE_BACKEND})")
+    return ct_spawn_marked("vllm", VLLM_ARGS, env=VLLM_ENV, cwd=str(ML_WORK))
+
+def start_service():
+    mllog(f"Starting Ming Layer Studio Web UI & PSD API on 127.0.0.1:{SERVICE_PORT}")
+    return ct_spawn_marked("service", [VENV_PY, str(ML_WORK / "ming_layer_app.py")], env=APP_ENV, cwd=str(ML_WORK))
+
+PROCS["vllm"] = (start_vllm(), start_vllm)
+PROCS["service"] = (start_service(), start_service)
+mllog(f"Processes launched (vllm=:{VLLM_PORT}, webui=:{SERVICE_PORT})")
+'''.replace("__ML_UI_SOURCE__", repr((ROOT / "templates/ming_layer_ui.py").read_text())
+).replace("__ML_APP_SOURCE__", repr((ROOT / "templates/ming_layer_app.py").read_text()))
+
+MING_LAYER_KEEPALIVE = r'''# @title 5. Ready + keep-alive -- wait for vLLM-Omni 2-stage load, run specimen warmup, verify auth, supervise
+if not globals().get("MING_LAYER_SETUP_OK") or "vllm" not in PROCS or "service" not in PROCS:
+    raise RuntimeError("Ming-Layer service did not start because an earlier notebook cell failed.")
+
+LOCAL = f"http://127.0.0.1:{SERVICE_PORT}"
+CADDY_LOCAL = f"http://127.0.0.1:{PUBLIC_PORT}"
+UA = "Mozilla/5.0 (X11; Linux x86_64) colabllm-ming-layer"
+
+def ml_http(url, *, method="GET", headers=None, body=None, timeout=30):
+    req = urllib.request.Request(url, data=body, method=method, headers={"User-Agent": UA, **(headers or {})})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, resp.headers, resp.read()
+    except urllib.error.HTTPError as err:
+        return err.code, err.headers, err.read()
+
+def ml_health(base=LOCAL, headers=None):
+    code, _, raw = ml_http(base + "/health", headers=headers, timeout=15)
+    return code, (json.loads(raw) if raw[:1] == b"{" else {})
+
+def ml_vllm_ready():
+    try:
+        code, _, raw = ml_http(VLLM_URL + "/models", timeout=10)
+        return code == 200 and any(m.get("id") for m in json.loads(raw).get("data") or ())
+    except Exception:
+        return False
+
+deadline = time.monotonic() + 2700
+last_notice = 0
+while True:
+    for _name in ("vllm", "service"):
+        if PROCS[_name][0].poll() is not None:
+            _log_path = Path(WORK) / f"{_name}.log"
+            _raw_lines = _log_path.read_text(errors="replace").splitlines() if _log_path.is_file() else []
+            _root_hits = [
+                ln for ln in _raw_lines
+                if any(k in ln for k in ("ValueError:", "RuntimeError:", "CUDA", "OutOfMemory", "torch."))
+            ][-15:]
+            _tail = ct_tail(_name, 160)
+            for _stop_name in ("service", "vllm"):
+                ct_stop_marked_proc(_stop_name, timeout=15)
+            _root_block = ("Root-cause hints:\n" + "\n".join(_root_hits) + "\n\n") if _root_hits else ""
+            raise RuntimeError(f"{_name} exited during startup:\n{_root_block}{_tail}")
+    try:
+        code, info = ml_health()
+        if code == 200 and info.get("ok") and info.get("vllm_ready"):
+            break
+    except Exception:
+        info = {}
+    if time.monotonic() > deadline:
+        raise RuntimeError("Ming-Layer stack not ready before timeout:\n" + ct_tail("vllm", 60) + ct_tail("service", 40))
+    if time.monotonic() - last_notice >= 30:
+        hint = (ct_tail("vllm", 3).strip().splitlines() or ["starting..."])[-1]
+        mllog(f"Waiting for Ming-Layer 2-stage stack | {GPU_INFO_STR} | {hint[:110]}")
+        last_notice = time.monotonic()
+    time.sleep(5)
+mllog(f"Ming-Layer 2-stage stack healthy ({GPU_INFO_STR})")
+
+_warm_body = json.dumps({
+    "use_sample": True,
+    "mode": "design",
+    "num_layers": 2,
+    "resolution": 512,
+    "steps": 4,
+    "cfg": 2.0,
+    "seed": 42,
+    "save_to_drive": False,
+}).encode("utf-8")
+_t0 = time.monotonic()
+_wcode, _, _wraw = ml_http(
+    LOCAL + "/api/decompose",
+    method="POST",
+    headers={"Content-Type": "application/json"},
+    body=_warm_body,
+    timeout=900,
+)
+_wdata = json.loads(_wraw) if _wraw[:1] == b"{" else {}
+if _wcode != 200 or not _wdata.get("layers"):
+    raise RuntimeError(f"Ming-Layer warmup failed: HTTP {_wcode} {_wraw[:400]!r}\n" + ct_tail("vllm", 40))
+mllog(f"Warmup RGBA layer decomposition OK in {time.monotonic() - _t0:.1f}s (layers={len(_wdata.get('layers') or [])})")
+
+for _local in CACHE_DIRS.values():
+    try:
+        save_cache(_local, CACHE_ARCHIVES, CACHE_KEY, mllog)
+    except (OSError, ValueError) as err:
+        mllog(f"Cache archive save warning ({_local.name}): {err}")
+
+def ml_verify_auth(base):
+    for p in ("/", "/health", "/v1/models"):
+        code, hdrs, _ = ml_http(base + p)
+        if code != 401:
+            raise RuntimeError(f"Unauthenticated GET {base}{p} returned {code}, expected 401")
+        if hdrs.get("Set-Cookie"):
+            raise RuntimeError(f"Public 401 on {base}{p} leaked Set-Cookie")
+    code, _, _ = ml_http(base + "/v1/models", headers={"Authorization": "Bearer invalid-token-probe"})
+    if code != 401:
+        raise RuntimeError(f"Invalid Bearer on {base}/v1/models returned {code}, expected 401")
+    code, info = ml_health(base, {"Authorization": f"Bearer {API_TOKEN}"})
+    if code != 200 or not info.get("ok"):
+        raise RuntimeError(f"Authenticated GET {base}/health returned {code}, expected 200")
+    mcode, _, mraw = ml_http(base + "/v1/models", headers={"Authorization": f"Bearer {API_TOKEN}"}, timeout=15)
+    mdata = json.loads(mraw) if mraw[:1] == b"{" else {}
+    mids = {m.get("id") for m in (mdata.get("data") or []) if isinstance(m, dict)}
+    for req_id in (MODEL_REPO, MODEL_ALIAS):
+        if req_id not in mids:
+            raise RuntimeError(f"Expected {req_id!r} in {base}/v1/models, got {sorted(mids)}")
+
+if AUTH == "caddy":
+    ml_verify_auth(CADDY_LOCAL)
+    mllog("Local Caddy auth verified (Basic/Bearer)")
+ct_public_gate(PUBLIC_URL, lambda: ml_health(PUBLIC_URL, {"Authorization": f"Bearer {API_TOKEN}"})[0],
+               lambda: ml_verify_auth(PUBLIC_URL), mllog, timeout=180, interval=8)
+mllog(f"Public endpoint verified: {PUBLIC_URL}")
+if AUTH == "caddy" and not CREDS_FROM_ENV:
+    print(f"CT_CREDENTIALS user={AUTH_USER} pass={AUTH_PASS}")
+    print(f"API token: {API_TOKEN}")
+print(f"{SERVICE} is up: {PUBLIC_URL}")
+print("CT_READY", flush=True)
+
+def ml_stack_healthy():
+    if PROCS["service"][0].poll() is not None:
+        mllog("Ming-Layer web service exited; restarting...")
+        PROCS["service"] = (start_service(), start_service)
+    return ml_vllm_ready()
+
+def ml_heartbeat(uptime):
+    try:
+        _, info = ml_health()
+    except Exception as err:
+        info = {"error": type(err).__name__}
+    mllog(f"heartbeat | up={uptime}s | vllm_ready={info.get('vllm_ready')} | {GPU_INFO_STR}")
+
+ct_watchdog(
+    ml_stack_healthy,
+    start_vllm,
+    mllog,
+    service_key="vllm",
+    log_name="vllm",
+    dead_markers=("EngineDeadError", "EngineCore encountered a fatal error"),
+    heartbeat=ml_heartbeat,
+    heartbeat_interval=240,
+)
+'''
+
 # --------------------------------------------------------------------------- liteparse (A100 default, LiteParse + OCRia-nano-1 CPU + OCRia-1 4B vLLM behind Caddy)
 LITEPARSE_CFG = dict(name="liteparse", service_port=8000, auth="caddy", public_port=18080,
                      health_path="/health", ready_timeout=3600)
@@ -9715,6 +10535,14 @@ if __name__ == "__main__":
                    "on a Colab L4 GPU by default via `llama-server --api-key-file`.",
                    DEEPSEEK_QWEN_9B_CFG, DEEPSEEK_QWEN_9B_SETUP, DEEPSEEK_QWEN_9B_SERVICE,
                    keepalive=DEEPSEEK_QWEN_9B_KEEPALIVE))
+    write(ROOT / "src/colabllm/services/inkling-2-mini.ipynb",
+          notebook("Huihui-Inkling-2-Mini-abliterated (G4 Default / H100 / A100 / L4 / T4 · 1M Context + DSpark + BF16 Vision)",
+                   "Serves `huihui-ai/Huihui-Inkling-2-Mini-abliterated-GGUF` (Apache 2.0, 26.4B Looped MoE with "
+                   "unsloth-UD-Q8_K_XL + full 1,048,576 1M context default on G4/H100/A100-80G, unsloth-UD-Q4_K_XL + "
+                   "1M context on A100-40G, unsloth-UD-IQ4_XS on L4, GSQ-RCO-IQ3_XXS on T4, native DSpark Markov-head "
+                   "draft sidecar via `--spec-type draft-dspark`, and BF16 multimodal vision projector) via `llama-server --api-key-file`.",
+                   INKLING_2_MINI_CFG, INKLING_2_MINI_SETUP, INKLING_2_MINI_SERVICE,
+                   keepalive=INKLING_2_MINI_KEEPALIVE))
     write(ROOT / "src/colabllm/services/nemotron-transcribe.ipynb",
           notebook("NVIDIA-Nemotron-3.5-Transcribe-30B-A4B (G4 / vLLM + NeMo Speech)",
                    "Serves `nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B` (BF16 / FP8 / NVFP4, 65536 context, "
@@ -9794,6 +10622,15 @@ if __name__ == "__main__":
                    "JSON export, OpenAI `/v1/chat/completions` compatibility, and Google Drive persistence behind Caddy "
                    "Basic Auth / Bearer token.",
                    GRANITE_DOCLING_CFG, GRANITE_DOCLING_SETUP, GRANITE_DOCLING_SERVICE, keepalive=GRANITE_DOCLING_KEEPALIVE))
+    write(ROOT / "src/colabllm/services/ming-layer.ipynb",
+          notebook("Ming-Image-0.2-Design-Layer (G4 / H100 · RGBA Layer Decomposition Studio & PSD Export)",
+                   "Serves `inclusionAI/Ming-Image-0.2-Design-Layer` (MIT, 6B DiT + BailingMoeV2 MLLM + 4-ch RGBA VAE) "
+                   "on a Colab G4 (96 GB Blackwell) or H100/A100 (80 GB) GPU via `vllm==0.34.0` + `vllm-omni==0.34.0` "
+                   "two-stage pipeline (`127.0.0.1:8090`), paired with an interactive Ming Layer Studio Web UI "
+                   "(`127.0.0.1:8000`) behind Caddy Basic Auth / Bearer token: general design decomposition, 2D "
+                   "character-rigging decomposition, interactive 0-999 xyxy bounding-box extraction, live multi-layer "
+                   "canvas dragging & compositing, PSD/ZIP/PNG export, and Google Drive persistence.",
+                   MING_LAYER_CFG, MING_LAYER_SETUP, MING_LAYER_SERVICE, keepalive=MING_LAYER_KEEPALIVE))
     write(ROOT / "src/colabllm/services/liteparse.ipynb",
           notebook("LiteParse + OCRia-1 / OCRia-nano-1 (A100 default or CPU nano · Web UI + API)",
                    "Serves `run-llama/liteparse` (`liteparse==2.21.2`) with selectable `llamaindex/OCRia-nano-1` "

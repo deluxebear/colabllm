@@ -181,6 +181,7 @@ def check(artifact):
             'unlimited-ocr': ('ocr', 'job', 'resume'),
             'unlimited-svg': ('convert', 'models', 'history', 'ls-drive'),
             'granite-docling': ('parse', 'models', 'history', 'ls-drive'),
+            'ming-layer': ('decompose', 'models', 'history', 'ls-drive'),
             'oxr': ('parse',),
             'liteparse': ('parse', 'compare', 'inspect', 'models'),
             'longcat-avatar': ('generate', 'job', 'download'),
@@ -194,6 +195,7 @@ def check(artifact):
             'qwen-flash': ('models', 'plan'),
             'deepseek-coder': ('models', 'plan'),
             'deepseek-qwen-9b': ('models', 'plan'),
+            'inkling-2-mini': ('models', 'plan'),
             'r2-migrate': ('auth', 'buckets', 'sync', 'jobs', 'job', 'pause', 'resume', 'cleanup', 'cancel', 'usage', 'ls-drive'),
         }
         for service in services:

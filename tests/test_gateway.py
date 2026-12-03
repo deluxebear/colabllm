@@ -674,6 +674,19 @@ class GatewayRoutingAndCatalogTests(GatewayTestMixin, unittest.TestCase):
             self.assertIn(("POST", "/v1/chat/completions"), gd_spec.allowed_v1_routes)
             self.assertIn("drive_path", gd_spec.drive_forbidden_fields)
 
+            self.assertEqual(parse_slot_capacity(GATEWAY_RUNTIME_SPECS["ming-layer"], {}), 1)
+            ml_spec = GATEWAY_RUNTIME_SPECS["ming-layer"]
+            self.assertTrue(ml_spec.gateway_enabled)
+            self.assertIn(("POST", "/v1/chat/completions"), ml_spec.allowed_v1_routes)
+            self.assertIn("drive_path", ml_spec.drive_forbidden_fields)
+
+            self.assertEqual(parse_slot_capacity(GATEWAY_RUNTIME_SPECS["inkling-2-mini"], {"CT_INKLING_PARALLEL": "2"}), 2)
+            ik_spec = GATEWAY_RUNTIME_SPECS["inkling-2-mini"]
+            self.assertTrue(ik_spec.gateway_enabled)
+            self.assertIn(("POST", "/v1/chat/completions"), ik_spec.allowed_v1_routes)
+            self.assertIn(("POST", "/v1/messages"), ik_spec.allowed_v1_routes)
+            self.assertIn("image_url", ik_spec.media_fields)
+
 
 class GatewayTransportMultipartSecurityTests(GatewayTestMixin, unittest.TestCase):
     def test_expect_100_smuggling_size_limit_multipart_lossless_and_tool_exemptions(self):

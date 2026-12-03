@@ -43,6 +43,8 @@ colabllm liteparse up                    # 默认 A100（LiteParse + OCRia-1 / O
 colabllm liteparse parse ./document.pdf -O ./parsed
 colabllm granite-docling up              # 默认 L4（ibm-granite/granite-docling-v2-2b DocLang 解析，Workbench Web UI + API）
 colabllm granite-docling parse ./paper.pdf -o ./paper.md
+colabllm ming-layer up                   # 默认 G4（inclusionAI/Ming-Image-0.2-Design-Layer 设计/角色/框选 RGBA 拆层，Studio Web UI + PSD API）
+colabllm ming-layer decompose ./poster.png --psd -O ./layers
 colabllm qwen3-tts up -i 2
 colabllm comfyui up
 colabllm ollama up --dry-run
@@ -328,6 +330,7 @@ GitHub Actions 在 Linux/macOS、Python 3.12/3.13/3.14 上运行本地测试、�
 | **SoMark OXR-1.0（SoMark 兼容文档解析 + Demo）** | `A100` | Caddy (Basic Auth + Bearer + SoMark 表单 `api_key`) | `https://oxr.example.com` | [docs/oxr.md](https://github.com/deluxebear/colabllm/blob/master/docs/oxr.md) |
 | **LiteParse（OCRia-1 + OCRia-nano-1 双模型解析 + Web UI）** | `A100` / `CPU` | Caddy (Basic Auth + Bearer) | `https://liteparse.example.com` | [docs/liteparse.md](https://github.com/deluxebear/colabllm/blob/master/docs/liteparse.md) |
 | **Granite Docling V2 2B（`ibm-granite/granite-docling-v2-2b` + Workbench Web UI）** | `L4` | Caddy (Basic Auth + Bearer) | `https://granite-docling.example.com` | [docs/granite-docling.md](https://github.com/deluxebear/colabllm/blob/master/docs/granite-docling.md) |
+| **Ming-Image-0.2-Design-Layer（RGBA 商业设计/2D 角色/框选拆层 + Studio Web UI）** | `G4` | Caddy (Basic Auth + Bearer) | `https://ming-layer.example.com` | [docs/ming-layer.md](https://github.com/deluxebear/colabllm/blob/master/docs/ming-layer.md) |
 | **LongCat-Video-Avatar 1.5** | `G4` | Caddy (Basic Auth + Bearer) | `https://longcat-avatar.example.com` | [docs/longcat-avatar.md](https://github.com/deluxebear/colabllm/blob/master/docs/longcat-avatar.md) |
 | **LongCat-Video** | `G4` | Caddy (Basic Auth + Bearer) | `https://longcat-video.example.com` | [docs/longcat-video.md](https://github.com/deluxebear/colabllm/blob/master/docs/longcat-video.md) |
 | **Openjutsu (MiniMax H3 Video Studio)** | `G4` | Caddy (Basic Auth + Bearer) | `https://openjutsu.example.com` | [docs/openjutsu.md](https://github.com/deluxebear/colabllm/blob/master/docs/openjutsu.md) |
@@ -338,6 +341,7 @@ GitHub Actions 在 Linux/macOS、Python 3.12/3.13/3.14 上运行本地测试、�
 | **Qwen3.8-Flash-Next (UD-Q4_K_XL-V2 · 1M + Vision)** | `G4` | `llama-server` Bearer API Key | `https://qwen.example.com` | [docs/qwen-flash.md](https://github.com/deluxebear/colabllm/blob/master/docs/qwen-flash.md) |
 | **DeepSeek-V4.1-Flash Coder (Auto Max 1M + Vision)** | `G4` | `llama-server` Bearer API Key | `https://deepseek.example.com` | [docs/deepseek-coder.md](https://github.com/deluxebear/colabllm/blob/master/docs/deepseek-coder.md) |
 | **DeepSeek-V4-Pro-Qwen3.5-9B (i1-Q4_K_M + MTP · 256K + Vision)** | `L4` | `llama-server` Bearer API Key | `https://deepseek-9b.example.com` | [docs/deepseek-qwen-9b.md](https://github.com/deluxebear/colabllm/blob/master/docs/deepseek-qwen-9b.md) |
+| **Huihui-Inkling-2-Mini-abliterated (UD-Q8_K_XL + DSpark · 满血 1M + Vision)** | `G4` | `llama-server` Bearer API Key | `https://inkling.example.com` | [docs/inkling-2-mini.md](https://github.com/deluxebear/colabllm/blob/master/docs/inkling-2-mini.md) |
 | **NVIDIA Nemotron-3-Embed-1B-BF16 (`/v1/embeddings` + `/v2/embed`)** | `L4` | `vLLM` Bearer API Key (`builtin`) | `https://embed.example.com` | [docs/nemotron-embed.md](https://github.com/deluxebear/colabllm/blob/master/docs/nemotron-embed.md) |
 | **NVIDIA Nemotron-3.5-Rerank-8B-BF16（多模态 `/v1/rerank` + `/classify`）** | `A100` | `vLLM` Bearer API Key (`builtin`) | `https://rerank.example.com` | [docs/nemotron-rerank.md](https://github.com/deluxebear/colabllm/blob/master/docs/nemotron-rerank.md) |
 | **NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16（256K · OpenAI + Anthropic）** | `G4` | `vLLM` Bearer / `x-api-key` (`builtin`) | `https://lightning.example.com` | [docs/nemotron-lightning.md](https://github.com/deluxebear/colabllm/blob/master/docs/nemotron-lightning.md) |
@@ -355,6 +359,7 @@ GitHub Actions 在 Linux/macOS、Python 3.12/3.13/3.14 上运行本地测试、�
 - **`qwen-flash`（日常通用对话、超长文档理解与文学创作首选）**：默认部署 `huihui-ai/Huihui-Qwen3.8-Flash-Next-abliterated-v2-GGUF` 成品目录 **`unsloth-UD-Q4_K_XL-V2`**（`imatrix_micro3` 校准 **4-bit** 量化，`103.7 GiB` + `BF16` 视觉；该目录已是去审查重校准成品，无需也不应重复叠加仓库内的 `patch-unsloth` 差分包）。通过 `26.82 GiB` PLE 表常驻 DDR5 内存、`q8_0` 压缩 KV/QSA 索引缓存（`16.05 GiB`）及自动卸载仅 `3/48` 层路由专家（`4.39 GiB`），在 G4 上跑满 **`1,048,576`（1M）** 上下文，实测生成吞吐达 **`67 ~ 88 tok/s`**（`84K` 无缓存输入 Prefill 达 `818 tok/s`）。
 - **`ollama --preset huihui-27b`（无损 BF16 稠密模型与多协议兼容首选）**：在 G4 上一键部署 `huihui_ai/Qwen3.8-abliterated:27b-bf16`（约 `56 GB` 满血 BF16 权重 + 原生 `262,144` 上下文 + `f16` KV），原生同时开放 Ollama `/api/*`、OpenAI `/v1/*` 与 Anthropic `/v1/messages` 三套接口。
 - **`deepseek-qwen-9b`（L4 / T4 省配额高吞吐强推理与多模态首选）**：默认在 **L4（24 GB）** 上部署 `xtools-at/DeepSeek-V4-Pro-Qwen3.5-9B-UNCENSORED-heretic` 的 imatrix 校准 **`i1-Q4_K_M`（`5.24 GiB`）** + **原生 Multi-Token Prediction（`MTP`）草稿侧车（`--spec-type draft-mtp`）** + `mmproj-f16` 视觉（亦可 `--quant Q8_0` 切换 8-bit）；依托 24 层 Gated DeltaNet + 主干/MTP 共 9 层全注意力的混合结构，**256K（`262,144`）满窗口 `q8_0` KV 仅占 `4.83 GiB`**，在 L4（余量 `~9.3 GiB`）上全层 GPU 常驻跑满原生 256K 上下文 + 深度思考 + 视觉理解（`--gpu T4` 同样自动启用 `i1-Q4_K_M` + MTP）。
+- **`inkling-2-mini`（默认 G4 满血 1M · Looped MoE + DSpark + 视觉）**：部署 `huihui-ai/Huihui-Inkling-2-Mini-abliterated-GGUF`（Apache 2.0，26.4B Looped MoE，3 次核心循环将 `24` 层物理权重展开为 `48` 层逻辑解码器，仅 `8` 个全局注意力槽位 + `40` 个 SWA-1024 槽位）；默认在 **G4（96 GB Blackwell）** 加载 `unsloth-UD-Q8_K_XL` + **DSpark 马尔可夫草稿侧车（`--spec-type draft-dspark`）** + `mmproj-BF16` 直接跑满原生 **`1,048,576`（1M）** `q8_0` KV 上下文（并支持 `--parallel 2/4` 多路并发），兼容 `--gpu A100`、`--gpu L4`（`unsloth-UD-IQ4_XS` + `224K`）与 `--gpu T4`（`GSQ-RCO-IQ3_XXS` + `112K`）。
 
 ### 图像生成与多图编辑选型说明（Colab G4 硬件边界）
 

@@ -28,8 +28,8 @@ SERVICES_DIR = PKG_ROOT / "services"
 KAGGLE_SERVICES_DIR = PKG_ROOT / "kaggle_services"
 
 _CATEGORIES: dict[str, set[str]] = {
-    "llm": {"qwen-flash", "deepseek-coder", "deepseek-qwen-9b", "ollama", "nemotron-embed", "nemotron-rerank", "nemotron-lightning"},
-    "image": {"minimax-h3-image", "flux-klein", "qwen-image", "unlimited-svg"},
+    "llm": {"qwen-flash", "deepseek-coder", "deepseek-qwen-9b", "inkling-2-mini", "ollama", "nemotron-embed", "nemotron-rerank", "nemotron-lightning"},
+    "image": {"minimax-h3-image", "flux-klein", "qwen-image", "unlimited-svg", "ming-layer"},
     "audio": {"qwen3-tts", "indextts", "drama3", "tangoflux", "nemotron-transcribe"},
     "video": {"comfyui", "openjutsu", "longcat-video", "longcat-avatar", "unsloth-studio"},
     "ocr": {"unlimited-ocr", "oxr", "liteparse", "granite-docling"},
@@ -44,7 +44,7 @@ CATEGORY_LABELS: dict[str, str] = {
     "other": "其他运行时",
 }
 
-LLAMA_SERVER_SERVICES = {"qwen-flash", "deepseek-coder", "deepseek-qwen-9b"}
+LLAMA_SERVER_SERVICES = {"qwen-flash", "deepseek-coder", "deepseek-qwen-9b", "inkling-2-mini"}
 WEB_UI_SERVICES = {
     "comfyui",
     "openjutsu",
@@ -52,6 +52,7 @@ WEB_UI_SERVICES = {
     "unsloth-studio",
     "unlimited-ocr",
     "unlimited-svg",
+    "ming-layer",
     "oxr",
     "liteparse",
     "granite-docling",

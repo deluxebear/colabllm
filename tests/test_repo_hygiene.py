@@ -82,6 +82,15 @@ class RepoHygieneTest(unittest.TestCase):
         deepseek.prepare_up(types.SimpleNamespace())
         self.assertEqual(deepseek.SERVICE.env, ds_baseline)
 
+        inkling = load_service("inkling-2-mini")
+        ik_baseline = dict(inkling.SERVICE.env)
+        inkling.prepare_up(types.SimpleNamespace(up_CT_INKLING_CONTEXT="1048576", up_no_vision=True, up_no_dspark=True))
+        self.assertEqual(inkling.SERVICE.env["CT_INKLING_CONTEXT"], "1048576")
+        self.assertEqual(inkling.SERVICE.env["CT_INKLING_VISION"], "0")
+        self.assertEqual(inkling.SERVICE.env["CT_INKLING_DSPARK"], "off")
+        inkling.prepare_up(types.SimpleNamespace())
+        self.assertEqual(inkling.SERVICE.env, ik_baseline)
+
         drama3 = load_service("drama3")
         d3_baseline = dict(drama3.SERVICE.env)
         drama3.prepare_up(types.SimpleNamespace(up_CT_DRAMA3_VARIANT="int4"))
@@ -170,6 +179,19 @@ class RepoHygieneTest(unittest.TestCase):
         gd.prepare_up(types.SimpleNamespace())
         self.assertEqual(gd.SERVICE.env, gd_baseline)
 
+        ml = load_service("ming-layer")
+        ml_baseline = dict(ml.SERVICE.env)
+        ml.prepare_up(types.SimpleNamespace(
+            up_CT_MING_LAYER_STAGE0_GPU_MEM="0.45",
+            up_CT_MING_LAYER_CACHE_BACKEND="tea_cache",
+            up_CT_MING_LAYER_CPU_OFFLOAD=True,
+        ))
+        self.assertEqual(ml.SERVICE.env["CT_MING_LAYER_STAGE0_GPU_MEM"], "0.45")
+        self.assertEqual(ml.SERVICE.env["CT_MING_LAYER_CACHE_BACKEND"], "tea_cache")
+        self.assertEqual(ml.SERVICE.env["CT_MING_LAYER_CPU_OFFLOAD"], "1")
+        ml.prepare_up(types.SimpleNamespace())
+        self.assertEqual(ml.SERVICE.env, ml_baseline)
+
         fc = load_service("firecrawl-local")
         fc_baseline = dict(fc.SERVICE.env)
         fc_hm = fc.SERVICE.high_mem
@@ -217,7 +239,7 @@ class RepoHygieneTest(unittest.TestCase):
             "qwen-flash", "deepseek-coder", "nemotron-transcribe",
             "nemotron-embed", "nemotron-rerank", "nemotron-lightning",
             "indextts", "qwen3-tts", "drama3", "tangoflux", "minimax-h3-image",
-            "r2-migrate", "firecrawl-local", "oxr", "liteparse", "unlimited-svg", "granite-docling",
+            "r2-migrate", "firecrawl-local", "oxr", "liteparse", "unlimited-svg", "granite-docling", "ming-layer", "inkling-2-mini",
         ):
             alias = load_service(name).SERVICE.default_hostname
             self.assertTrue(alias and "." not in alias, (name, alias))
