@@ -91,6 +91,15 @@ class RepoHygieneTest(unittest.TestCase):
         inkling.prepare_up(types.SimpleNamespace())
         self.assertEqual(inkling.SERVICE.env, ik_baseline)
 
+        qwen4 = load_service("qwen4-35b")
+        q4_baseline = dict(qwen4.SERVICE.env)
+        qwen4.prepare_up(types.SimpleNamespace(up_CT_QWEN4_CONTEXT="524288", up_no_vision=True, up_no_mtp=True))
+        self.assertEqual(qwen4.SERVICE.env["CT_QWEN4_CONTEXT"], "524288")
+        self.assertEqual(qwen4.SERVICE.env["CT_QWEN4_VISION"], "0")
+        self.assertEqual(qwen4.SERVICE.env["CT_QWEN4_MTP"], "off")
+        qwen4.prepare_up(types.SimpleNamespace())
+        self.assertEqual(qwen4.SERVICE.env, q4_baseline)
+
         drama3 = load_service("drama3")
         d3_baseline = dict(drama3.SERVICE.env)
         drama3.prepare_up(types.SimpleNamespace(up_CT_DRAMA3_VARIANT="int4"))
@@ -239,7 +248,7 @@ class RepoHygieneTest(unittest.TestCase):
             "qwen-flash", "deepseek-coder", "nemotron-transcribe",
             "nemotron-embed", "nemotron-rerank", "nemotron-lightning",
             "indextts", "qwen3-tts", "drama3", "tangoflux", "minimax-h3-image",
-            "r2-migrate", "firecrawl-local", "oxr", "liteparse", "unlimited-svg", "granite-docling", "ming-layer", "inkling-2-mini",
+            "r2-migrate", "firecrawl-local", "oxr", "liteparse", "unlimited-svg", "granite-docling", "ming-layer", "inkling-2-mini", "qwen4-35b",
         ):
             alias = load_service(name).SERVICE.default_hostname
             self.assertTrue(alias and "." not in alias, (name, alias))

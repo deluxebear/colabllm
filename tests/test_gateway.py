@@ -687,6 +687,13 @@ class GatewayRoutingAndCatalogTests(GatewayTestMixin, unittest.TestCase):
             self.assertIn(("POST", "/v1/messages"), ik_spec.allowed_v1_routes)
             self.assertIn("image_url", ik_spec.media_fields)
 
+            self.assertEqual(parse_slot_capacity(GATEWAY_RUNTIME_SPECS["qwen4-35b"], {"CT_QWEN4_PARALLEL": "2"}), 2)
+            q4_spec = GATEWAY_RUNTIME_SPECS["qwen4-35b"]
+            self.assertTrue(q4_spec.gateway_enabled)
+            self.assertIn(("POST", "/v1/chat/completions"), q4_spec.allowed_v1_routes)
+            self.assertIn(("POST", "/v1/messages"), q4_spec.allowed_v1_routes)
+            self.assertIn("image_url", q4_spec.media_fields)
+
 
 class GatewayTransportMultipartSecurityTests(GatewayTestMixin, unittest.TestCase):
     def test_expect_100_smuggling_size_limit_multipart_lossless_and_tool_exemptions(self):

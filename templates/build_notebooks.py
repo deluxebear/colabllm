@@ -2087,6 +2087,355 @@ ct_watchdog(
 )
 '''
 
+# --------------------------------------------------------------------------- qwen4-35b (G4 default / H100 / A100 / L4 / T4, llama.cpp b12973, Q8_0 + PLE RAM + MTP + 1M native ctx + BF16 vision)
+QWEN4_35B_CFG = dict(name="qwen4-35b", service_port=8000, auth="builtin", public_port=8000,
+                     health_path="/health", ready_timeout=3600)
+
+QWEN4_35B_SETUP = (
+    r'''# @title 1. Setup -- parallel llama.cpp b12973 CUDA cache + Qwen4-35B-A3B GGUF + MTP + BF16 mmproj + 1M plan
+import importlib
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+QWEN4_SETUP_OK = False
+QWEN4_WORK = Path(os.environ.get("CT_QWEN4_WORK_DIR", "/content/qwen4-35b"))
+QWEN4_WORK.mkdir(parents=True, exist_ok=True)
+(QWEN4_WORK / "qwen4_35b_runtime.py").write_text('''
+    + repr((ROOT / "src/colabllm/lib/qwen4_35b_runtime.py").read_text())
+    + r''', encoding="utf-8")
+if str(QWEN4_WORK) not in sys.path:
+    sys.path.insert(0, str(QWEN4_WORK))
+importlib.invalidate_caches()
+sys.modules.pop("qwen4_35b_runtime", None)
+
+from qwen4_35b_runtime import (
+    DEFAULT_ALIAS,
+    DEFAULT_LLAMA_COMMIT,
+    DEFAULT_LLAMA_REPO,
+    DEFAULT_MTP_DRAFT_MAX,
+    DEFAULT_MTP_MODE,
+    DEFAULT_QUANT,
+    DEFAULT_REPO,
+    build_server_args,
+    detect_gpu_info,
+    detect_host_ram_mib,
+    estimate_kv_cache_mib,
+    evict_gguf_page_cache,
+    looks_like_oom,
+    plan_hardware_config,
+    prepare_llama_runtime,
+    stage_model_and_sidecars,
+    write_json_atomic,
+)
+
+def q4log(msg):
+    print(time.strftime("[%F %T] [qwen4-35b] ") + msg, flush=True)
+
+if MOUNT_DRIVE and not Path("/content/drive/MyDrive").is_dir():
+    raise RuntimeError("Drive is not mounted. Run via `colabllm qwen4-35b up`.")
+
+SERVICE_DIR = Path(DATA_DIR)
+SERVICE_DIR.mkdir(parents=True, exist_ok=True)
+DRIVE_BACKUP_ROOT = (
+    Path(os.environ.get("CT_QWEN4_MODEL_ROOT", "/content/drive/MyDrive/models"))
+    if (MOUNT_DRIVE and Path("/content/drive/MyDrive").is_dir())
+    else None
+)
+QWEN4_RUNTIME_CACHE = (
+    (DRIVE_BACKUP_ROOT / ".runtimes" / "llama.cpp")
+    if DRIVE_BACKUP_ROOT is not None
+    else (SERVICE_DIR / "runtime-cache")
+)
+
+CFG = {
+    "repo": os.environ.get("CT_QWEN4_REPO", DEFAULT_REPO),
+    "quant": os.environ.get("CT_QWEN4_QUANT", DEFAULT_QUANT),
+    "alias": os.environ.get("CT_QWEN4_ALIAS", DEFAULT_ALIAS),
+    "context": os.environ.get("CT_QWEN4_CONTEXT", "auto"),
+    "cache_type": os.environ.get("CT_QWEN4_CACHE_TYPE", "q8_0"),
+    "cpu_moe": os.environ.get("CT_QWEN4_CPU_MOE", "auto"),
+    "parallel": int(os.environ.get("CT_QWEN4_PARALLEL", "1")),
+    "batch": int(os.environ.get("CT_QWEN4_BATCH", "512")),
+    "ubatch": int(os.environ.get("CT_QWEN4_UBATCH", "128")),
+    "reasoning": os.environ.get("CT_QWEN4_REASONING", "on"),
+    "enable_vision": os.environ.get("CT_QWEN4_VISION", "1") != "0",
+    "mtp": os.environ.get("CT_QWEN4_MTP", DEFAULT_MTP_MODE),
+    "mtp_draft_max": int(os.environ.get("CT_QWEN4_MTP_DRAFT", str(DEFAULT_MTP_DRAFT_MAX))),
+    "llama_repo": os.environ.get("CT_LLAMA_REPO", DEFAULT_LLAMA_REPO),
+    "llama_commit": os.environ.get("CT_LLAMA_COMMIT", DEFAULT_LLAMA_COMMIT),
+}
+
+QWEN4_GPU = detect_gpu_info()
+QWEN4_RAM_MIB = detect_host_ram_mib()
+HW_PLAN = plan_hardware_config(
+    vram_mib=QWEN4_GPU["vram_mib"],
+    ram_mib=QWEN4_RAM_MIB,
+    quant=CFG["quant"],
+    requested_context=CFG["context"],
+    cache_type=CFG["cache_type"],
+    requested_cpu_moe=CFG["cpu_moe"],
+    enable_vision=CFG["enable_vision"],
+    mtp=CFG["mtp"],
+    mtp_draft_max=CFG["mtp_draft_max"],
+    parallel=CFG["parallel"],
+    batch=CFG["batch"],
+    ubatch=CFG["ubatch"],
+)
+q4log(
+    f"Hardware plan: gpu={QWEN4_GPU['name']} ({QWEN4_GPU['vram_mib']} MiB VRAM, sm_{QWEN4_GPU['cuda_arch'] or 'cpu'}) "
+    f"ram={QWEN4_RAM_MIB} MiB -> mode={HW_PLAN['mode']} quant={HW_PLAN['quant']} ple_in_ram={HW_PLAN['ple_in_ram']} "
+    f"mtp={HW_PLAN['enable_mtp']} n_cpu_moe={HW_PLAN['n_cpu_moe']} context={HW_PLAN['context']} "
+    f"(kv={HW_PLAN['cache_type']} {HW_PLAN['kv_cache_mib']} MiB, vram_headroom={HW_PLAN['estimated_vram_headroom_mib']} MiB)"
+)
+
+with ThreadPoolExecutor(max_workers=2) as _pool:
+    _f_runtime = _pool.submit(
+        prepare_llama_runtime,
+        work_dir=QWEN4_WORK,
+        cache_root=QWEN4_RUNTIME_CACHE,
+        llama_repo=CFG["llama_repo"],
+        llama_commit=CFG["llama_commit"],
+        gpu_info=QWEN4_GPU,
+        log=q4log,
+    )
+    _f_model = _pool.submit(
+        stage_model_and_sidecars,
+        repo=CFG["repo"],
+        quant=HW_PLAN["quant"],
+        enable_vision=CFG["enable_vision"],
+        enable_mtp=HW_PLAN["enable_mtp"],
+        work_dir=QWEN4_WORK,
+        drive_backup_root=DRIVE_BACKUP_ROOT,
+        log=q4log,
+    )
+    while not (_f_runtime.done() and _f_model.done()):
+        for _fut in (_f_runtime, _f_model):
+            if _fut.done() and _fut.exception():
+                raise _fut.exception()
+        _free_gb = shutil.disk_usage(QWEN4_WORK).free / 1e9
+        q4log(
+            f"Preparation heartbeat | build={'done' if _f_runtime.done() else 'running'} "
+            f"model={'done' if _f_model.done() else 'running'} | free_ssd={_free_gb:.1f} GB"
+        )
+        time.sleep(25)
+    BIN_DIR, LLAMA_ENV, PINNED_COMMIT = _f_runtime.result()
+    MODEL_PATH, PROJECTOR_PATH, MTP_PATH = _f_model.result()
+
+if MTP_PATH is None:
+    HW_PLAN["enable_mtp"] = False
+
+QWEN4_SETUP_OK = True
+q4log(f"Setup complete: commit={PINNED_COMMIT[:10]} model={MODEL_PATH} projector={PROJECTOR_PATH} mtp={MTP_PATH}")
+'''
+)
+
+QWEN4_35B_SERVICE = r'''# @title 2. Service -- llama-server on 127.0.0.1 (Qwen4-35B-A3B + PLE host-RAM + MTP + BF16 vision)
+if not globals().get("QWEN4_SETUP_OK"):
+    raise RuntimeError("qwen4-35b setup cell failed before completing model/runtime preparation; check traceback above.")
+
+KEY_FILE = QWEN4_WORK / "api_key.txt"
+KEY_FILE.write_text(API_TOKEN + "\n", encoding="utf-8")
+KEY_FILE.chmod(0o600)
+SPAWN_LOG_OFFSET = 0
+
+def start_service():
+    global SPAWN_LOG_OFFSET
+    subprocess.run(["pkill", "-f", str(BIN_DIR / "llama-server")], check=False, timeout=15)
+    args = build_server_args(
+        server_bin=BIN_DIR / "llama-server",
+        model_path=MODEL_PATH,
+        alias=CFG["alias"],
+        port=SERVICE_PORT,
+        key_file=KEY_FILE,
+        plan=HW_PLAN,
+        projector_path=PROJECTOR_PATH,
+        mtp_path=MTP_PATH,
+        reasoning=CFG["reasoning"],
+    )
+    SPAWN_LOG_OFFSET = ct_log_size("llama-server")
+    q4log(
+        f"Starting llama-server on 127.0.0.1:{SERVICE_PORT} | quant={HW_PLAN['quant']} ctx={HW_PLAN['context']} "
+        f"ple_in_ram={HW_PLAN['ple_in_ram']} mtp={bool(MTP_PATH and HW_PLAN.get('enable_mtp'))}(n={HW_PLAN.get('mtp_draft_max')}) "
+        f"mode={HW_PLAN['mode']} kv={HW_PLAN['cache_type']} "
+        f"batch={HW_PLAN['batch']}/{HW_PLAN['ubatch']} reasoning={CFG['reasoning']}"
+    )
+    return ct_spawn("llama-server", args, env=LLAMA_ENV)
+
+PROCS["service"] = (start_service(), start_service)
+'''
+
+QWEN4_35B_KEEPALIVE = r'''# @title 5. Ready + keep-alive -- auto-stepdown on OOM, verify auth/context/vision, smoke completion & supervise
+if not globals().get("QWEN4_SETUP_OK") or "service" not in PROCS:
+    raise RuntimeError("qwen4-35b service did not start because an earlier notebook cell failed; see traceback above.")
+
+BROWSER_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36"
+
+def http_json(url, key=None, payload=None, timeout=15):
+    headers = {"Content-Type": "application/json", "User-Agent": BROWSER_UA}
+    if key is not None:
+        headers["Authorization"] = "Bearer " + key
+    req = urllib.request.Request(
+        url,
+        headers=headers,
+        data=None if payload is None else json.dumps(payload).encode("utf-8"),
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as err:
+        return err.code, {}
+
+def auth_check(base, key):
+    for candidate, expected in ((None, 401), ("invalid-deployment-test-key", 401), (key, 200)):
+        code, _ = http_json(base + "/v1/models", candidate)
+        if code != expected:
+            raise RuntimeError(f"Authentication test failed on {base}: expected {expected}, got {code}")
+
+LOCAL_BASE = f"http://127.0.0.1:{SERVICE_PORT}"
+ctx_fallback = [786_432, 524_288, 262_144, 196_608, 131_072, 65_536, 32_768, 16_384]
+ctx_idx = 0
+deadline = time.monotonic() + 900
+last_notice = 0.0
+
+while time.monotonic() < deadline:
+    proc = PROCS["service"][0]
+    if proc.poll() is not None:
+        recent_log = ct_log_since("llama-server", SPAWN_LOG_OFFSET)
+        if HW_PLAN.get("context_auto") and ctx_idx < len(ctx_fallback) and looks_like_oom(recent_log):
+            prev_ctx = HW_PLAN["context"]
+            while ctx_idx < len(ctx_fallback) and ctx_fallback[ctx_idx] >= prev_ctx:
+                ctx_idx += 1
+            if ctx_idx < len(ctx_fallback):
+                next_ctx = ctx_fallback[ctx_idx]
+                ctx_idx += 1
+                HW_PLAN["context"] = next_ctx
+                HW_PLAN["kv_cache_mib"] = estimate_kv_cache_mib(
+                    next_ctx, HW_PLAN["cache_type"], HW_PLAN["parallel"], enable_mtp=bool(HW_PLAN.get("enable_mtp"))
+                )
+                q4log(f"Startup OOM at ctx={prev_ctx}; stepping down to ctx={next_ctx} and retrying")
+                PROCS["service"] = (start_service(), start_service)
+                continue
+        if HW_PLAN.get("enable_mtp") and str(CFG.get("mtp", "auto")).lower() == "auto":
+            HW_PLAN["enable_mtp"] = False
+            HW_PLAN["kv_cache_mib"] = estimate_kv_cache_mib(
+                HW_PLAN["context"], HW_PLAN["cache_type"], HW_PLAN["parallel"], enable_mtp=False
+            )
+            q4log("llama-server exited during MTP startup in auto mode; retrying without MTP draft:\n" + recent_log[-500:])
+            PROCS["service"] = (start_service(), start_service)
+            continue
+        raise RuntimeError("llama-server exited during load:\n" + ct_tail("llama-server", 60))
+    try:
+        if http_json(LOCAL_BASE + "/health", API_TOKEN, timeout=10)[0] == 200:
+            break
+    except (OSError, ValueError):
+        pass
+    if time.monotonic() - last_notice > 30:
+        q4log(
+            f"Waiting for model load / warmup (quant={HW_PLAN['quant']}, mtp={HW_PLAN.get('enable_mtp')}, ctx={HW_PLAN['context']}) | "
+            f"GPU: {ct_gpu_stat('memory.used,memory.total,utilization.gpu')}"
+        )
+        last_notice = time.monotonic()
+    time.sleep(4)
+else:
+    raise RuntimeError("Model load timeout:\n" + ct_tail("llama-server", 60))
+
+if HW_PLAN.get("ple_in_ram"):
+    evict_gguf_page_cache(MODEL_PATH.parent, q4log)
+
+auth_check(LOCAL_BASE, API_TOKEN)
+code, props = http_json(LOCAL_BASE + "/props", API_TOKEN, timeout=20)
+allocated = (props.get("default_generation_settings") or {}).get("n_ctx")
+if code != 200 or allocated != HW_PLAN["context"]:
+    raise RuntimeError(f"Actual context ({allocated}) differs from requested context ({HW_PLAN['context']})")
+vision_enabled = bool((props.get("modalities") or {}).get("vision", False))
+if PROJECTOR_PATH is not None and HW_PLAN.get("enable_vision", True) and not vision_enabled:
+    raise RuntimeError("Vision projector configured but server does not advertise vision")
+mtp_active = bool(MTP_PATH is not None and HW_PLAN.get("enable_mtp", False))
+q4log(
+    f"Local verified: auth=401/401/200, quant={HW_PLAN['quant']}, mtp={mtp_active}, n_ctx={allocated}, "
+    f"vision={vision_enabled}, mode={HW_PLAN['mode']}, kv={HW_PLAN['cache_type']}"
+)
+
+# Public endpoint verification (DNS/edge propagation can take a few seconds)
+ct_public_gate(
+    PUBLIC_URL,
+    lambda: http_json(PUBLIC_URL + "/v1/models", API_TOKEN, timeout=15)[0],
+    lambda: auth_check(PUBLIC_URL, API_TOKEN),
+    q4log,
+    timeout=180,
+    interval=8,
+)
+smoke_payload = {
+    "model": CFG["alias"],
+    "messages": [{"role": "user", "content": "只输出四个字：部署成功"}],
+    "max_tokens": 128,
+    "temperature": 0,
+    "chat_template_kwargs": {"enable_thinking": False},
+}
+code, resp = http_json(PUBLIC_URL + "/v1/chat/completions", API_TOKEN, smoke_payload, timeout=120)
+if code != 200:
+    raise RuntimeError(f"Public smoke completion failed: HTTP {code}")
+msg_obj = ((resp.get("choices") or [{}])[0].get("message") or {})
+reply = msg_obj.get("content") or msg_obj.get("reasoning_content") or ""
+q4log(f"PUBLIC VERIFIED: {PUBLIC_URL}/v1 | quant={HW_PLAN['quant']} | mtp={mtp_active} | n_ctx={allocated} | reply={reply.strip()[:60]!r}")
+
+ver_rec = {
+    "service": SERVICE,
+    "verified_at": time.strftime("%FT%T%z"),
+    "base_url": PUBLIC_URL + "/v1",
+    "repo": HW_PLAN.get("resolved_repo") or CFG["repo"],
+    "quant": HW_PLAN["quant"],
+    "alias": CFG["alias"],
+    "mode": HW_PLAN["mode"],
+    "cache_type": HW_PLAN["cache_type"],
+    "context_allocated": allocated,
+    "vision_enabled": vision_enabled,
+    "mtp_enabled": mtp_active,
+    "mtp_draft_max": HW_PLAN.get("mtp_draft_max"),
+    "ple_in_ram": HW_PLAN["ple_in_ram"],
+    "reply": reply[:120],
+}
+write_json_atomic(SERVICE_DIR / "last-verification.json", ver_rec)
+write_json_atomic(SERVICE_DIR / f"last-verification-{SERVICE}.json", ver_rec)
+
+print(f"{SERVICE} is up: {PUBLIC_URL} (quant={HW_PLAN['quant']}, mtp={mtp_active}, n_ctx={allocated})")
+print("CT_READY", flush=True)
+
+def qwen4_heartbeat(uptime):
+    gpu_mem = ct_gpu_stat("memory.used,memory.total,utilization.gpu")
+    status_rec = {
+        "service": SERVICE,
+        "kernel_pid": os.getpid(),
+        "server_pid": PROCS["service"][0].pid,
+        "tunnel_pid": PROCS[TUNNEL_PROCESS_KEY][0].pid,
+        "quant": HW_PLAN["quant"],
+        "mtp_enabled": mtp_active,
+        "ple_in_ram": HW_PLAN["ple_in_ram"],
+        "context": HW_PLAN["context"],
+        "mode": HW_PLAN["mode"],
+        "cache_type": HW_PLAN["cache_type"],
+        "alias": CFG["alias"],
+        "url": PUBLIC_URL + "/v1",
+        "updated_at": time.strftime("%FT%T%z"),
+        "uptime_sec": uptime,
+        "gpu_memory": gpu_mem,
+    }
+    try:
+        write_json_atomic(SERVICE_DIR / "last-status.json", status_rec)
+        write_json_atomic(SERVICE_DIR / f"last-status-{SERVICE}.json", status_rec)
+    except OSError:
+        pass
+    q4log(f"heartbeat | up={uptime}s | quant={HW_PLAN['quant']} | mtp={mtp_active} | n_ctx={HW_PLAN['context']} | GPU: {gpu_mem}")
+
+ct_watchdog(
+    lambda: http_json(LOCAL_BASE + "/health", API_TOKEN, timeout=10)[0] == 200,
+    start_service,
+    q4log,
+    log_name="llama-server",
+    heartbeat=qwen4_heartbeat,
+)
+'''
+
 # --------------------------------------------------------------------------- comfyui (Caddy auth + ComfyUI-Manager)
 COMFYUI_CFG = dict(name="comfyui", service_port=8188, auth="caddy", public_port=18080,
                    health_path="/system_stats", ready_timeout=2400)
@@ -10543,6 +10892,15 @@ if __name__ == "__main__":
                    "draft sidecar via `--spec-type draft-dspark`, and BF16 multimodal vision projector) via `llama-server --api-key-file`.",
                    INKLING_2_MINI_CFG, INKLING_2_MINI_SETUP, INKLING_2_MINI_SERVICE,
                    keepalive=INKLING_2_MINI_KEEPALIVE))
+    write(ROOT / "src/colabllm/services/qwen4-35b.ipynb",
+          notebook("Qwen4-35B-A3B (G4 Default / H100 / A100 / L4 / T4 · Q8_0 + PLE Host-RAM + MTP + 1M Native Context + BF16 Vision)",
+                   "Serves `Qwen/Qwen4-35B-A3B` (`qwen4_moe`, Apache 2.0: 35B MoE / 3B active across 40 hybrid layers, "
+                   "20B per-layer n-gram PLE embeddings pinned in host DDR5 RAM, `ggml-org-Q8_0` + `mtp-Q8_0` speculative "
+                   "draft + BF16 vision + native 1,048,576 1M `q8_0` KV context default on G4/H100/A100-80G, "
+                   "`ggml-org-Q4_K_M` on A100-40G, `unsloth-UD-IQ4_XS` on L4, and `unsloth-UD-Q3_K_XL` on T4) "
+                   "via `llama-server --api-key-file` (`b12973`).",
+                   QWEN4_35B_CFG, QWEN4_35B_SETUP, QWEN4_35B_SERVICE,
+                   keepalive=QWEN4_35B_KEEPALIVE))
     write(ROOT / "src/colabllm/services/nemotron-transcribe.ipynb",
           notebook("NVIDIA-Nemotron-3.5-Transcribe-30B-A4B (G4 / vLLM + NeMo Speech)",
                    "Serves `nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B` (BF16 / FP8 / NVFP4, 65536 context, "

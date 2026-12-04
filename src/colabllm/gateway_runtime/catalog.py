@@ -106,6 +106,17 @@ GATEWAY_RUNTIME_SPECS: dict[str, RuntimeGatewaySpec] = {
         slot_capacity_env="CT_INKLING_PARALLEL",
         stateless_responses_only=True,
     ),
+    "qwen4-35b": RuntimeGatewaySpec(
+        gateway_enabled=True,
+        mode="chat_only",
+        allowed_v1_routes=_LLAMA_ROUTES,
+        allowed_v1_prefixes=_LLAMA_PREFIXES,
+        media_fields=_LLAMA_MEDIA,
+        drive_forbidden_fields=_LLAMA_DRIVE_FORBIDDEN,
+        default_slot_capacity=1,
+        slot_capacity_env="CT_QWEN4_PARALLEL",
+        stateless_responses_only=True,
+    ),
     "ollama": RuntimeGatewaySpec(
         gateway_enabled=True,
         mode="multimodal",

@@ -39,6 +39,7 @@ such as Torch, CUDA and NumPy are unnecessary; computation occurs in Colab.
 | Task | Runtime | Reference to read |
 | --- | --- | --- |
 | Qwen3.8-Flash-Next LLM / vision (1M context on G4) | `qwen-flash` | [Qwen Flash](references/qwen-flash.md) |
+| Qwen4-35B-A3B MoE + PLE host-RAM + MTP / vision (1M native on G4) | `qwen4-35b` | [Qwen4-35B-A3B](references/qwen4-35b.md) |
 | DeepSeek-V4.1-Flash Coder (auto max context up to 1M + vision) | `deepseek-coder` | [DeepSeek Coder](references/deepseek-coder.md) |
 | DeepSeek-V4-Pro Qwen3.5-9B reasoning / vision (256K on L4/T4) | `deepseek-qwen-9b` | [DeepSeek-Qwen-9B](references/deepseek-qwen-9b.md) |
 | Huihui-Inkling-2-Mini-abliterated Looped MoE + DSpark / vision (G4 default full 1M) | `inkling-2-mini` | [Inkling-2-Mini](references/inkling-2-mini.md) |

@@ -325,7 +325,7 @@ class IntrospectionTest(unittest.TestCase):
             self.assertIsInstance(schema['subcommands'], list)
         self.assertTrue(introspect.get_service_schema('qwen-flash')['subcommands'])
         self.assertTrue(introspect.get_service_schema('flux-klein')['subcommands'])
-        for web_svc in ('qwen-flash', 'deepseek-coder', 'deepseek-qwen-9b', 'inkling-2-mini', 'unsloth-studio', 'r2-migrate', 'oxr', 'liteparse', 'unlimited-svg', 'granite-docling', 'ming-layer'):
+        for web_svc in ('qwen-flash', 'qwen4-35b', 'deepseek-coder', 'deepseek-qwen-9b', 'inkling-2-mini', 'unsloth-studio', 'r2-migrate', 'oxr', 'liteparse', 'unlimited-svg', 'granite-docling', 'ming-layer'):
             self.assertTrue(catalog[web_svc]['has_web_ui'], f'{web_svc} should expose has_web_ui')
         self.assertIsNone(catalog['r2-migrate']['gpu'])
         self.assertFalse(catalog['ollama']['has_web_ui'])
@@ -345,7 +345,7 @@ class IntrospectionTest(unittest.TestCase):
             self.assertIsInstance(profile.get('endpoint_presets'), list)
 
         for oai_svc in (
-            'qwen-flash', 'deepseek-coder', 'deepseek-qwen-9b', 'inkling-2-mini', 'ollama',
+            'qwen-flash', 'qwen4-35b', 'deepseek-coder', 'deepseek-qwen-9b', 'inkling-2-mini', 'ollama',
             'flux-klein', 'qwen-image', 'minimax-h3-image',
             'qwen3-tts', 'indextts', 'drama3', 'tangoflux',
             'nemotron-transcribe', 'nemotron-embed', 'nemotron-rerank', 'nemotron-lightning', 'unlimited-svg', 'granite-docling', 'ming-layer',

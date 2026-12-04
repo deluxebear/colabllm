@@ -193,6 +193,7 @@ def check(artifact):
             'qwen-image': ('generate', 'edit', 'ls-drive', 'models'),
             'minimax-h3-image': ('generate', 'edit', 'job', 'download', 'ls-drive', 'models'),
             'qwen-flash': ('models', 'plan'),
+            'qwen4-35b': ('models', 'plan'),
             'deepseek-coder': ('models', 'plan'),
             'deepseek-qwen-9b': ('models', 'plan'),
             'inkling-2-mini': ('models', 'plan'),
