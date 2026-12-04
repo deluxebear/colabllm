@@ -133,7 +133,7 @@ def resolve_source_spec(ref: str = "main", *, log: Callable[[str], None] = print
       - Git branch / tag / commit SHA (default: `main`)
 
     For git branches like `main`, we query the latest commit touching
-    `apps/local` or `apps/api/native/src` so unrelated monorepo commits
+    `apps/local` or `apps/api/native` so unrelated monorepo commits
     never invalidate the Google Drive binary cache.
     """
     raw = (ref or "main").strip()
@@ -153,9 +153,9 @@ def resolve_source_spec(ref: str = "main", *, log: Callable[[str], None] = print
             "cache_tag": f"git-{raw[:12].lower()}",
         }
 
-    # Branch or tag: check latest commit affecting apps/local or apps/api/native/src.
+    # Branch or tag: check latest commit affecting apps/local or apps/api/native.
     candidates: list[tuple[str, str]] = []
-    for subpath in ("apps/local", "apps/api/native/src"):
+    for subpath in ("apps/local", "apps/api/native"):
         hit = _fetch_latest_path_commit(raw, subpath)
         if hit:
             candidates.append(hit)
@@ -295,12 +295,12 @@ def _build_binary(
     else:
         repo_dir = build_root / "firecrawl"
         checkout_ref = spec.get("checkout_ref") or spec["ref"] or "main"
-        log(f"Sparse-cloning firecrawl/firecrawl ({checkout_ref}) for apps/local + apps/api/native/src...")
+        log(f"Sparse-cloning firecrawl/firecrawl ({checkout_ref}) for apps/local + apps/api/native...")
         if _HEX_SHA_RE.match(checkout_ref):
             subprocess.run(["git", "init", str(repo_dir)], check=True, timeout=30)
             subprocess.run(["git", "-C", str(repo_dir), "remote", "add", "origin", FIRECRAWL_REPO_URL], check=True, timeout=30)
             subprocess.run(["git", "-C", str(repo_dir), "sparse-checkout", "init", "--cone"], check=True, timeout=30)
-            subprocess.run(["git", "-C", str(repo_dir), "sparse-checkout", "set", "apps/local", "apps/api/native/src"], check=True, timeout=30)
+            subprocess.run(["git", "-C", str(repo_dir), "sparse-checkout", "set", "apps/local", "apps/api/native"], check=True, timeout=30)
             subprocess.run(["git", "-C", str(repo_dir), "fetch", "--depth=1", "--filter=blob:none", "origin", checkout_ref], check=True, timeout=180)
             subprocess.run(["git", "-C", str(repo_dir), "checkout", "FETCH_HEAD"], check=True, timeout=60)
         else:
@@ -313,7 +313,7 @@ def _build_binary(
                 timeout=180,
             )
             subprocess.run(["git", "-C", str(repo_dir), "sparse-checkout", "init", "--cone"], check=True, timeout=30)
-            subprocess.run(["git", "-C", str(repo_dir), "sparse-checkout", "set", "apps/local", "apps/api/native/src"], check=True, timeout=30)
+            subprocess.run(["git", "-C", str(repo_dir), "sparse-checkout", "set", "apps/local", "apps/api/native"], check=True, timeout=30)
             subprocess.run(["git", "-C", str(repo_dir), "checkout"], check=True, timeout=60)
 
         target_dir = build_root / "target"

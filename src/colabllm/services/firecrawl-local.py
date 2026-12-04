@@ -4,7 +4,7 @@
 Runs `firecrawl-local` (from `firecrawl/firecrawl/apps/local`) on a zero-GPU Colab CPU
 VM (`gpu=None`, optional `--high-mem`) behind Caddy Basic Auth + Bearer token auth:
   - Compiles the standalone Rust binary once on local NVMe SSD and caches it on Google
-    Drive (`$CT_DATA_DIR/bin/`), keyed by `apps/local` + `apps/api/native/src` commit
+    Drive (`$CT_DATA_DIR/bin/`), keyed by `apps/local` + `apps/api/native` commit
     SHA + arch + glibc version, so subsequent launches restore in ~1s without Rust.
   - Runs `firecrawl-local serve` as an unprivileged `firecrawl` user with native-sandbox
     headless Chrome (`google-chrome-stable`) for JavaScript / SPA rendering and

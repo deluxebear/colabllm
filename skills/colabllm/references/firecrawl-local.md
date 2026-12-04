@@ -7,8 +7,8 @@ Runs [`firecrawl-local`](https://github.com/firecrawl/firecrawl/tree/main/apps/l
 ## Highlights
 
 - **Single Rust binary cached on Google Drive**:
-  - First launch sparse-clones `apps/local` + `apps/api/native/src` onto local NVMe SSD (`/content/build`), installs minimal `rustup`, compiles the release binary (`CARGO_PROFILE_RELEASE_LTO=thin` by default), and saves it atomically to `/content/drive/MyDrive/colab-llm/firecrawl-local/bin/<cache_key>` with `.sha256` verification.
-  - Cache keys track the latest commit touching `apps/local` or `apps/api/native/src` + CPU arch + glibc version, so unrelated Firecrawl monorepo commits never invalidate the cache.
+  - First launch sparse-clones `apps/local` + `apps/api/native` onto local NVMe SSD (`/content/build`), installs minimal `rustup`, compiles the release binary (`CARGO_PROFILE_RELEASE_LTO=thin` by default), and saves it atomically to `/content/drive/MyDrive/colab-llm/firecrawl-local/bin/<cache_key>` with `.sha256` verification.
+  - Cache keys track the latest commit touching `apps/local` or `apps/api/native` + CPU arch + glibc version, so unrelated Firecrawl monorepo commits never invalidate the cache.
   - Subsequent sessions restore the binary from Drive in ~1–2 seconds and skip Rust installation completely.
 - **Native-sandbox headless Chrome (non-root isolation)**:
   - Runs `firecrawl-local serve` as an unprivileged `firecrawl` user (`runuser -w ... -u firecrawl`), allowing `google-chrome-stable --headless=new` to run with its **full native sandbox** on Colab's Ubuntu 24.04 user namespaces while keeping `/content/drive` inaccessible to browser processes.

@@ -69,7 +69,7 @@ class TestFirecrawlLocalSetup(unittest.TestCase):
         with mock.patch.object(fc_setup, "_fetch_latest_path_commit", side_effect=fake_fetch):
             spec = fc_setup.resolve_source_spec("main")
         self.assertEqual(spec["cache_tag"], "git-222222222222")
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls, [("main", "apps/local"), ("main", "apps/api/native")])
 
     def test_ensure_binary_builds_caches_and_restores(self):
         fake_built = self.tmp / "compiled-bin"
@@ -224,6 +224,50 @@ class TestFirecrawlLocalCLI(unittest.TestCase):
         }
         self.assertEqual(colabsvc._probe_service_endpoint(svc, st), "200")
         self.assertEqual(seen_paths, ["/health"])
+
+    def test_build_binary_sparse_checkout_includes_native_workspace(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            for spec in (
+                {"kind": "git", "ref": "main", "checkout_ref": "main", "cache_tag": "git-main"},
+                {
+                    "kind": "git",
+                    "ref": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+                    "checkout_ref": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+                    "cache_tag": "git-a1b2c3d4e5f6",
+                },
+            ):
+                with self.subTest(checkout_ref=spec["checkout_ref"]):
+                    git_cmds: list[list[str]] = []
+                    build_root = tmp_path / ("build_" + spec["cache_tag"])
+
+                    def fake_run(cmd, **_kwargs):
+                        git_cmds.append(list(cmd))
+                        return None
+
+                    def fake_stream(cmd, env=None, **_kwargs):
+                        target = Path(env["CARGO_TARGET_DIR"]) / "release"
+                        target.mkdir(parents=True, exist_ok=True)
+                        bin_path = target / "firecrawl-local"
+                        bin_path.write_bytes(b"ELF")
+                        return None
+
+                    with (
+                        mock.patch.object(fc_setup, "_ensure_rust_toolchain", return_value={}),
+                        mock.patch.object(fc_setup.subprocess, "run", side_effect=fake_run),
+                        mock.patch.object(fc_setup, "_run_streaming", side_effect=fake_stream),
+                    ):
+                        built = fc_setup._build_binary(spec, build_root, log=lambda *_: None)
+
+                    self.assertTrue(built.is_file())
+                    sparse_set = [c for c in git_cmds if "sparse-checkout" in c and "set" in c]
+                    self.assertEqual(len(sparse_set), 1)
+                    self.assertEqual(sparse_set[0][-2:], ["apps/local", "apps/api/native"])
+                    self.assertNotIn("apps/api/native/src", sparse_set[0])
+
+        nb_text = (ROOT / "src" / "colabllm" / "services" / "firecrawl-local.ipynb").read_text(encoding="utf-8")
+        self.assertIn("apps/api/native", nb_text)
+        self.assertNotIn("apps/api/native/src", nb_text)
 
 
 if __name__ == "__main__":

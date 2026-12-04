@@ -1544,39 +1544,58 @@ function formatRelativeTime(ts) {
   return { short, full };
 }
 
-async function copyTextToClipboard(text, successMsg) {
+async function writeClipboardText(text, anchorEl = null) {
+  const val = String(text ?? "");
+  if (!window.isSecureContext || !navigator.clipboard?.writeText) {
+    return legacyCopyText(val, anchorEl);
+  }
   try {
-    if (!navigator.clipboard?.writeText) {
-      throw new Error("clipboard unavailable");
-    }
-    await navigator.clipboard.writeText(text);
-    showToast(successMsg, "ok", 2000);
+    await navigator.clipboard.writeText(val);
+    return true;
   } catch {
-    if (legacyCopyText(text)) {
-      showToast(successMsg, "ok", 2000);
-    } else {
-      showToast("浏览器拒绝剪贴板访问，请手动复制", "warn");
-    }
+    return legacyCopyText(val, anchorEl);
+  }
+}
+
+async function copyTextToClipboard(text, successMsg, anchorEl = null) {
+  const ok = await writeClipboardText(text, anchorEl);
+  if (ok) {
+    showToast(successMsg, "ok", 2000);
+  } else {
+    showToast("浏览器拒绝剪贴板访问，请手动复制", "warn");
   }
 }
 
 const copyTimers = new WeakMap();
 let lastCopyAnnouncement = "";
 
-function legacyCopyText(text) {
+function legacyCopyText(text, anchorEl = null) {
+  const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const openDialogs = document.querySelectorAll("dialog[open]");
+  const host =
+    anchorEl?.closest?.("dialog[open]") ||
+    (openDialogs.length ? openDialogs[openDialogs.length - 1] : null) ||
+    document.body;
   const field = document.createElement("textarea");
-  field.value = text;
+  field.value = String(text ?? "");
   field.setAttribute("readonly", "");
-  field.style.cssText = "position:fixed;inset-block-start:0;opacity:0";
-  document.body.append(field);
+  field.style.cssText = "position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;pointer-events:none";
+  host.append(field);
+  field.focus({ preventScroll: true });
   field.select();
+  field.setSelectionRange(0, field.value.length);
+  let ok = false;
   try {
-    return document.execCommand("copy");
+    ok = document.execCommand("copy");
   } catch {
-    return false;
+    ok = false;
   } finally {
     field.remove();
+    if (prevFocus && prevFocus.isConnected && typeof prevFocus.focus === "function") {
+      prevFocus.focus({ preventScroll: true });
+    }
   }
+  return ok;
 }
 
 function resetCopyButtonState(button) {
@@ -1628,19 +1647,8 @@ async function copyWithButtonFeedback(button, text, emptyLabel = "暂无可复�
     reportCopyButton(button, false, emptyLabel);
     return;
   }
-  try {
-    if (!navigator.clipboard?.writeText) {
-      throw new Error("clipboard unavailable");
-    }
-    await navigator.clipboard.writeText(val);
-    reportCopyButton(button, true, "已复制");
-  } catch {
-    if (legacyCopyText(val)) {
-      reportCopyButton(button, true, "已复制");
-    } else {
-      reportCopyButton(button, false, "复制失败");
-    }
-  }
+  const ok = await writeClipboardText(val, button);
+  reportCopyButton(button, ok, ok ? "已复制" : "复制失败");
 }
 
 async function handleCopyCommand(button, target, command = "--copy") {
@@ -1672,7 +1680,7 @@ async function handleCopyCommand(button, target, command = "--copy") {
         ? parts[0].replace(/^# curl[^\n]*\n/, "").trim()
         : (parts[1] || raw).trim();
   } else if (target.id === "logs-viewer") {
-    text = target.dataset.copyEmpty === "1" ? "" : state.logsDisplayedText || "";
+    text = target.dataset.copyEmpty === "1" ? "" : (state.logsDisplayedText || target.textContent || "");
   } else {
     text = target.matches("input, textarea") ? target.value : (target.innerText || target.textContent || "").trim();
   }
@@ -4668,25 +4676,15 @@ function initInteractions() {
   // Logs modal filters & export
   document.getElementById("logs-filter").addEventListener("input", renderLogsFiltered);
   document.getElementById("logs-autoscroll").addEventListener("change", renderLogsFiltered);
-  if ("CommandEvent" in window) {
-    document.addEventListener(
-      "command",
-      (evt) => {
-        if (evt.command?.startsWith("--copy") && evt.source instanceof HTMLButtonElement) {
-          handleCopyCommand(evt.source, evt.target, evt.command);
-        }
-      },
-      true,
-    );
-  } else {
-    document.addEventListener("click", (evt) => {
-      const btn = evt.target instanceof Element ? evt.target.closest('button[command^="--copy"]') : null;
-      if (!btn || btn.disabled) return;
-      const targetId = btn.getAttribute("commandfor");
-      const target = targetId ? document.getElementById(targetId) : null;
-      if (target) handleCopyCommand(btn, target, btn.getAttribute("command"));
-    });
-  }
+  document.addEventListener("click", (evt) => {
+    const btn = evt.target instanceof Element ? evt.target.closest('button[command^="--copy"]') : null;
+    if (!btn || btn.disabled) return;
+    const targetId = btn.getAttribute("commandfor");
+    const target = targetId ? document.getElementById(targetId) : null;
+    if (target) {
+      void handleCopyCommand(btn, target, btn.getAttribute("command"));
+    }
+  });
   document.getElementById("logs-download-btn").addEventListener("click", () => {
     const blob = new Blob([state.logsRawText || ""], { type: "text/plain;charset=utf-8" });
     const a = document.createElement("a");
@@ -5082,24 +5080,7 @@ async function main() {
       showToast(message, tone === "error" ? "danger" : tone);
     },
     copyText(text, successMsg = "已复制到剪贴板") {
-      if (!navigator.clipboard?.writeText) {
-        if (legacyCopyText(String(text || ""))) {
-          showToast(successMsg, "ok", 2200);
-        } else {
-          showToast("当前浏览器不支持剪贴板写入", "warn");
-        }
-        return Promise.resolve();
-      }
-      return navigator.clipboard.writeText(String(text || "")).then(
-        () => showToast(successMsg, "ok", 2200),
-        () => {
-          if (legacyCopyText(String(text || ""))) {
-            showToast(successMsg, "ok", 2200);
-          } else {
-            showToast("复制失败，请手动复制", "warn");
-          }
-        },
-      );
+      return copyTextToClipboard(String(text || ""), successMsg);
     },
     copyWithButtonFeedback,
     safeExternalUrl,
