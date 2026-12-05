@@ -39,6 +39,8 @@ GGML_ORG_REPO = "ggml-org/Qwen4-35B-A3B-GGUF"
 GGML_ORG_REVISION = "139730111990ae9f6dee8c4660d15a3b7a127c95"
 UNSLOTH_REPO = "unsloth/Qwen4-35B-A3B-GGUF"
 UNSLOTH_REVISION = "3ef64303abd0e81681d257437fc35d1ab0d49519"
+ORCAROUTER_REPO = "orcarouter/Qwen4-35B-A3B-abliterated-GGUF"
+ORCAROUTER_REVISION = "b2a21ecd9c38ee6ce71a56015c21cadd74d0a40a"
 
 DEFAULT_REPO = GGML_ORG_REPO
 DEFAULT_REVISION = GGML_ORG_REVISION
@@ -80,7 +82,8 @@ FULL_ATTN_LAYERS = 10
 MTP_ATTN_LAYERS = 1
 
 SSM_RECURRENT_STATE_MIB = 96       # 30 Gated DeltaNet layers, O(1) w.r.t. context length
-FIXED_GPU_RUNTIME_RESERVE_MIB = 3_584  # CUDA context + FlashAttn/QSA graph workspace + Qwen4 ViT activations
+FIXED_GPU_RUNTIME_RESERVE_MIB = 5_632  # CUDA context + FlashAttn/QSA graph workspace + Qwen4 ViT activations
+MTP_CONTEXT_RESERVE_MIB = 1_536        # Second MTP draft llama_context + h_nextn + cublas handles
 PLE_RAM_HEADROOM_MIB = 12_288
 SYSTEM_RAM_RESERVE_MIB = 8_192
 LOW_RAM_MMAP_RESERVE_MIB = 4_096
@@ -103,6 +106,9 @@ def _spec(
     ple_mib: int,
     moe_layer_mib: int,
     files: list[dict[str, Any]],
+    embedded_mtp: bool = False,
+    vision_supported: bool = True,
+    gated: bool = False,
 ) -> dict[str, Any]:
     total_size = sum(int(f["size"]) for f in files)
     return {
@@ -116,6 +122,9 @@ def _spec(
         "files": files,
         "size": total_size,
         "weights_mib": int(math.ceil(total_size / (1024 * 1024))),
+        "embedded_mtp": bool(embedded_mtp),
+        "vision_supported": bool(vision_supported),
+        "gated": bool(gated),
     }
 
 
@@ -310,6 +319,44 @@ PINNED_QUANT_SPECS: dict[str, dict[str, Any]] = {
             ),
         ],
     ),
+    "orcarouter-Mix-33G": _spec(
+        repo=ORCAROUTER_REPO,
+        revision=ORCAROUTER_REVISION,
+        family="orcarouter",
+        mtp_key="",
+        trunk_mib=20_728,
+        ple_mib=10_987,
+        moe_layer_mib=420,
+        embedded_mtp=True,
+        vision_supported=False,
+        gated=True,
+        files=[
+            _file(
+                "Qwen4-35B-A3B-abliterated-Mix-33G.gguf",
+                33_102_024_960,
+                "",
+            )
+        ],
+    ),
+    "orcarouter-Mix-31G": _spec(
+        repo=ORCAROUTER_REPO,
+        revision=ORCAROUTER_REVISION,
+        family="orcarouter",
+        mtp_key="",
+        trunk_mib=18_463,
+        ple_mib=10_987,
+        moe_layer_mib=365,
+        embedded_mtp=True,
+        vision_supported=False,
+        gated=True,
+        files=[
+            _file(
+                "Qwen4-35B-A3B-abliterated-Mix-31G.gguf",
+                30_881_001_728,
+                "",
+            )
+        ],
+    ),
 }
 
 QUANT_ALIASES: dict[str, str] = {
@@ -323,6 +370,10 @@ QUANT_ALIASES: dict[str, str] = {
     "ud-q4_k_xl": "unsloth-UD-Q4_K_XL",
     "ud-iq4_xs": "unsloth-UD-IQ4_XS",
     "ud-q3_k_xl": "unsloth-UD-Q3_K_XL",
+    "mix-33g": "orcarouter-Mix-33G",
+    "abliterated-33g": "orcarouter-Mix-33G",
+    "mix-31g": "orcarouter-Mix-31G",
+    "abliterated-31g": "orcarouter-Mix-31G",
 }
 
 VISION_PROJECTOR_SPECS: dict[str, dict[str, Any]] = {
@@ -387,6 +438,9 @@ _OOM_PATTERNS = (
     "ggml_gallocr_reserve_n: failed to allocate",
     "unable to allocate cuda",
     "insufficient memory",
+    "the resource allocation failed",
+    "cublascreate",
+    "h_nextn_dev_alloc: failed",
 )
 
 
@@ -495,13 +549,13 @@ def resolve_quant_choice(quant: str | None, vram_mib: int) -> str:
     return raw
 
 
-def sidecars_for_quant(resolved_quant: str) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Return matching (vision_projector_spec, mtp_spec) for ``resolved_quant``."""
+def sidecars_for_quant(resolved_quant: str) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """Return matching (vision_projector_spec, mtp_spec) for ``resolved_quant`` (None when unsupported/embedded)."""
     spec = PINNED_QUANT_SPECS.get(resolved_quant, {})
     family = spec.get("family", "ggml-org")
     mtp_key = spec.get("mtp_key", "ggml-org-Q8_0")
-    mmproj = VISION_PROJECTOR_SPECS.get(family, VISION_PROJECTOR_SPECS["ggml-org"])
-    mtp = MTP_SPECS.get(mtp_key, MTP_SPECS["ggml-org-Q8_0"])
+    mmproj = None if not spec.get("vision_supported", True) else VISION_PROJECTOR_SPECS.get(family, VISION_PROJECTOR_SPECS["ggml-org"])
+    mtp = None if spec.get("embedded_mtp", False) else MTP_SPECS.get(mtp_key, MTP_SPECS["ggml-org-Q8_0"])
     return mmproj, mtp
 
 
@@ -545,10 +599,13 @@ def plan_hardware_config(
     moe_layer_mib = int(spec["moe_layer_mib"]) if spec else 816
     dense_floor_mib = max(0, trunk_mib - MODEL_NUM_LAYERS * moe_layer_mib)
     resolved_repo = str(spec["repo"]) if spec else DEFAULT_REPO
+    embedded_mtp = bool(spec.get("embedded_mtp", False)) if spec else False
+    vision_supported = bool(spec.get("vision_supported", True)) if spec else True
+    effective_vision = bool(enable_vision and vision_supported)
 
     mmproj_spec, mtp_spec = sidecars_for_quant(resolved_quant)
-    mmproj_mib = int(mmproj_spec["weights_mib"]) if enable_vision else 0
-    mtp_weights_mib = int(mtp_spec["weights_mib"])
+    mmproj_mib = int(mmproj_spec["weights_mib"]) if (effective_vision and mmproj_spec is not None) else 0
+    mtp_weights_mib = 0 if embedded_mtp else (int(mtp_spec["weights_mib"]) if mtp_spec is not None else 0)
     ple_in_ram = int(ram_mib) >= (ple_mib + SYSTEM_RAM_RESERVE_MIB + PLE_RAM_HEADROOM_MIB)
 
     if int(vram_mib) <= 0:
@@ -569,8 +626,9 @@ def plan_hardware_config(
             "parallel": int(parallel),
             "batch": int(batch),
             "ubatch": int(ubatch),
-            "enable_vision": bool(enable_vision),
+            "enable_vision": bool(effective_vision),
             "enable_mtp": bool(mtp_enabled),
+            "embedded_mtp": bool(embedded_mtp),
             "mtp_mode": mtp_mode,
             "mtp_draft_max": int(mtp_draft_max),
             "vram_mib": 0,
@@ -590,13 +648,14 @@ def plan_hardware_config(
         mtp_kv_room = (
             float(vram_mib)
             - (trunk_mib + mmproj_mib + mtp_weights_mib)
-            - FIXED_GPU_RUNTIME_RESERVE_MIB
+            - (FIXED_GPU_RUNTIME_RESERVE_MIB + MTP_CONTEXT_RESERVE_MIB)
             - SSM_RECURRENT_STATE_MIB * max(1, int(parallel))
         )
         mtp_enabled = int(vram_mib) >= MIN_MTP_AUTO_VRAM_MIB and mtp_kv_room >= MIN_MTP_AUTO_KV_BUDGET_MIB
 
     active_mtp_mib = mtp_weights_mib if mtp_enabled else 0
     base_gpu_mib = trunk_mib + mmproj_mib + active_mtp_mib
+    runtime_reserve_mib = FIXED_GPU_RUNTIME_RESERVE_MIB + (MTP_CONTEXT_RESERVE_MIB if mtp_enabled else 0)
 
     if ple_in_ram:
         usable_ram_for_cpu_moe = max(0, int(ram_mib) - SYSTEM_RAM_RESERVE_MIB - ple_mib - PLE_RAM_HEADROOM_MIB)
@@ -610,7 +669,7 @@ def plan_hardware_config(
         target_ctx = DEFAULT_CONTEXT
     elif int(vram_mib) >= 38_000:
         if explicit_cpu_moe is None:
-            vram_for_kv = float(vram_mib) - base_gpu_mib - FIXED_GPU_RUNTIME_RESERVE_MIB - SSM_RECURRENT_STATE_MIB * parallel
+            vram_for_kv = float(vram_mib) - base_gpu_mib - runtime_reserve_mib - SSM_RECURRENT_STATE_MIB * parallel
             target_ctx = _aligned_max_context(vram_for_kv, ct, parallel, enable_mtp=mtp_enabled)
         else:
             target_ctx = DEFAULT_CONTEXT
@@ -624,14 +683,14 @@ def plan_hardware_config(
     if explicit_cpu_moe is not None:
         n_cpu_moe = explicit_cpu_moe
     else:
-        required_vram = base_gpu_mib + kv_mib + FIXED_GPU_RUNTIME_RESERVE_MIB
+        required_vram = base_gpu_mib + kv_mib + runtime_reserve_mib
         deficit_mib = max(0.0, required_vram - float(vram_mib))
         needed_layers = int(math.ceil(deficit_mib / float(moe_layer_mib))) if deficit_mib > 0 else 0
         n_cpu_moe = min(MODEL_NUM_LAYERS, needed_layers)
         if n_cpu_moe > max_cpu_moe_by_ram and explicit_ctx is None:
             n_cpu_moe = max_cpu_moe_by_ram
             gpu_weights = max(dense_floor_mib, trunk_mib - n_cpu_moe * moe_layer_mib) + mmproj_mib + active_mtp_mib
-            vram_for_kv = float(vram_mib) - gpu_weights - FIXED_GPU_RUNTIME_RESERVE_MIB - SSM_RECURRENT_STATE_MIB * parallel
+            vram_for_kv = float(vram_mib) - gpu_weights - runtime_reserve_mib - SSM_RECURRENT_STATE_MIB * parallel
             target_ctx = _aligned_max_context(vram_for_kv, ct, parallel, enable_mtp=mtp_enabled)
             kv_mib = estimate_kv_cache_mib(target_ctx, ct, parallel, enable_mtp=mtp_enabled)
 
@@ -653,8 +712,9 @@ def plan_hardware_config(
         "parallel": int(parallel),
         "batch": int(batch),
         "ubatch": int(ubatch),
-        "enable_vision": bool(enable_vision),
+        "enable_vision": bool(effective_vision),
         "enable_mtp": bool(mtp_enabled),
+        "embedded_mtp": bool(embedded_mtp),
         "mtp_mode": mtp_mode,
         "mtp_draft_max": int(mtp_draft_max),
         "vram_mib": int(vram_mib),
@@ -790,15 +850,21 @@ def build_server_args(
         args += ["--n-cpu-moe", str(int(plan["n_cpu_moe"]))]
     if projector_path is not None and plan.get("enable_vision", True):
         args += ["--mmproj", str(projector_path)]
-    if mtp_path is not None and plan.get("enable_mtp", False):
-        args += [
-            "-md", str(mtp_path),
-            "--spec-type", "draft-mtp",
-            "-ngld", str(plan["gpu_layers"]),
-            "-ctkd", str(plan["cache_type"]),
-            "-ctvd", str(plan["cache_type"]),
-            "--spec-draft-n-max", str(int(plan.get("mtp_draft_max", DEFAULT_MTP_DRAFT_MAX))),
-        ]
+    if plan.get("enable_mtp", False):
+        if plan.get("embedded_mtp", False):
+            args += [
+                "--spec-type", "draft-mtp",
+                "--spec-draft-n-max", str(int(plan.get("mtp_draft_max", DEFAULT_MTP_DRAFT_MAX))),
+            ]
+        elif mtp_path is not None:
+            args += [
+                "-md", str(mtp_path),
+                "--spec-type", "draft-mtp",
+                "-ngld", str(plan["gpu_layers"]),
+                "-ctkd", str(plan["cache_type"]),
+                "-ctvd", str(plan["cache_type"]),
+                "--spec-draft-n-max", str(int(plan.get("mtp_draft_max", DEFAULT_MTP_DRAFT_MAX))),
+            ]
     reasoning_mode = (reasoning or "").strip().lower()
     if reasoning_mode in REASONING_MODES:
         args += ["--reasoning", reasoning_mode]
@@ -1214,7 +1280,14 @@ def _stage_file(
             log(f"Verified {mode_label} ({int(item.get('size') or 0) / 1e9:.2f} GB): {target.name}")
             return target
         except Exception as err:
-            log(f"HF download failed for {item['name']} ({type(err).__name__}: {err}); checking Drive backup...")
+            err_text = f"{type(err).__name__}: {err}"
+            if any(tok in err_text.lower() for tok in ("401", "403", "gated", "unauthorized", "access")):
+                log(
+                    f"HF download failed for {repo}/{item['name']} ({err_text}). "
+                    "If this repository is gated, accept its terms on Hugging Face and pass `--hf-token` (or set HF_TOKEN)."
+                )
+            else:
+                log(f"HF download failed for {item['name']} ({err_text}); checking Drive backup...")
         finally:
             shutil.rmtree(scratch_dir, ignore_errors=True)
 
@@ -1290,9 +1363,9 @@ def stage_model_and_sidecars(
     jobs: list[tuple[str, str, str, dict[str, Any]]] = []
     for idx, fspec in enumerate(sorted(files, key=lambda x: x["name"])):
         jobs.append((f"model-{idx}", model_repo, revision, fspec))
-    if enable_vision:
+    if enable_vision and mmproj_spec is not None:
         jobs.append(("mmproj", str(mmproj_spec["repo"]), str(mmproj_spec["revision"]), mmproj_spec))
-    if enable_mtp:
+    if enable_mtp and mtp_spec is not None:
         jobs.append(("mtp", str(mtp_spec["repo"]), str(mtp_spec["revision"]), mtp_spec))
 
     results: dict[str, Path] = {}

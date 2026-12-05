@@ -68,26 +68,26 @@ class Qwen435BPlanningTest(unittest.TestCase):
         self.assertEqual(a100_40["quant"], "ggml-org-Q4_K_M")
         self.assertTrue(a100_40["ple_in_ram"])
         self.assertTrue(a100_40["enable_mtp"])
-        self.assertEqual(a100_40["context"], 999_424)
+        self.assertEqual(a100_40["context"], 737_280)
 
         a100_40_nomtp = rt.plan_hardware_config(vram_mib=40_960, ram_mib=85_504, mtp="off")
         self.assertEqual(a100_40_nomtp["mode"], "full-gpu")
         self.assertFalse(a100_40_nomtp["enable_mtp"])
-        self.assertEqual(a100_40_nomtp["context"], 1_048_576)
+        self.assertEqual(a100_40_nomtp["context"], 1_032_192)
 
         l4 = rt.plan_hardware_config(vram_mib=23_034, ram_mib=54_272)
-        self.assertEqual(l4["mode"], "hybrid-cpu-moe-11")
+        self.assertEqual(l4["mode"], "hybrid-cpu-moe-17")
         self.assertEqual(l4["quant"], "unsloth-UD-IQ4_XS")
         self.assertTrue(l4["ple_in_ram"])
         self.assertFalse(l4["enable_mtp"])
         self.assertEqual(l4["context"], 262_144)
 
         t4 = rt.plan_hardware_config(vram_mib=15_360, ram_mib=12_980)
-        self.assertEqual(t4["mode"], "hybrid-cpu-moe-23")
+        self.assertEqual(t4["mode"], "hybrid-cpu-moe-24")
         self.assertEqual(t4["quant"], "unsloth-UD-Q3_K_XL")
         self.assertFalse(t4["ple_in_ram"])
         self.assertFalse(t4["enable_mtp"])
-        self.assertEqual(t4["context"], 32_768)
+        self.assertEqual(t4["context"], 16_384)
 
         cpu = rt.plan_hardware_config(vram_mib=0, ram_mib=32_768)
         self.assertEqual(cpu["mode"], "cpu-only")
@@ -113,6 +113,33 @@ class Qwen435BPlanningTest(unittest.TestCase):
         u_mm, u_mtp = rt.sidecars_for_quant("unsloth-UD-Q4_K_XL")
         self.assertEqual(u_mm["name"], "mmproj-BF16.gguf")
         self.assertEqual(u_mtp["name"], "MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf")
+
+        self.assertEqual(rt.resolve_quant_choice("mix-33g", 40_960), "orcarouter-Mix-33G")
+        self.assertEqual(rt.resolve_quant_choice("mix-31g", 23_034), "orcarouter-Mix-31G")
+        self.assertEqual(rt.sidecars_for_quant("orcarouter-Mix-33G"), (None, None))
+        self.assertEqual(rt.sidecars_for_quant("orcarouter-Mix-31G"), (None, None))
+
+    def test_orcarouter_embedded_mtp_and_text_only_planning(self):
+        a100_33g = rt.plan_hardware_config(vram_mib=40_960, ram_mib=85_504, quant="mix-33g")
+        self.assertEqual(a100_33g["mode"], "full-gpu")
+        self.assertEqual(a100_33g["quant"], "orcarouter-Mix-33G")
+        self.assertEqual(a100_33g["resolved_repo"], rt.ORCAROUTER_REPO)
+        self.assertTrue(a100_33g["embedded_mtp"])
+        self.assertTrue(a100_33g["enable_mtp"])
+        self.assertFalse(a100_33g["enable_vision"])
+        self.assertEqual(a100_33g["n_cpu_moe"], 0)
+        self.assertEqual(a100_33g["context"], 901_120)
+
+        a100_33g_nomtp = rt.plan_hardware_config(vram_mib=40_960, ram_mib=85_504, quant="mix-33g", mtp="off")
+        self.assertFalse(a100_33g_nomtp["enable_mtp"])
+        self.assertEqual(a100_33g_nomtp["context"], 1_048_576)
+
+        l4_31g = rt.plan_hardware_config(vram_mib=23_034, ram_mib=54_272, quant="mix-31g")
+        self.assertEqual(l4_31g["quant"], "orcarouter-Mix-31G")
+        self.assertTrue(l4_31g["embedded_mtp"])
+        self.assertFalse(l4_31g["enable_mtp"])
+        self.assertFalse(l4_31g["enable_vision"])
+        self.assertEqual(l4_31g["context"], 262_144)
 
 
 class Qwen435BServerArgsAndStagingTest(unittest.TestCase):
@@ -162,8 +189,32 @@ class Qwen435BServerArgsAndStagingTest(unittest.TestCase):
         self.assertEqual(t4_args[t4_args.index("--load-mode") + 1], "mmap")
         self.assertEqual(t4_args[t4_args.index("--lazy-mode") + 1], "on")
         self.assertNotIn("--no-host", t4_args)
-        self.assertEqual(t4_args[t4_args.index("--n-cpu-moe") + 1], "23")
+        self.assertEqual(t4_args[t4_args.index("--n-cpu-moe") + 1], "24")
         self.assertNotIn("--spec-type", t4_args)
+
+        orca_plan = rt.plan_hardware_config(vram_mib=40_960, ram_mib=85_504, quant="mix-33g")
+        orca_args = rt.build_server_args(
+            server_bin="/tmp/llama-server",
+            model_path="/tmp/Qwen4-35B-A3B-abliterated-Mix-33G.gguf",
+            alias="qwen4-35b-a3b",
+            port=8000,
+            key_file="/tmp/api_key.txt",
+            plan=orca_plan,
+            projector_path=None,
+            mtp_path=None,
+            reasoning="on",
+        )
+        self.assertNotIn("-md", orca_args)
+        self.assertNotIn("--mmproj", orca_args)
+        self.assertEqual(orca_args[orca_args.index("--spec-type") + 1], "draft-mtp")
+        self.assertEqual(orca_args[orca_args.index("--spec-draft-n-max") + 1], "3")
+
+    def test_oom_patterns_and_tunnel_marker_contract(self):
+        self.assertTrue(rt.looks_like_oom("CUDA error: the resource allocation failed in cublasCreate_v2"))
+        self.assertTrue(rt.looks_like_oom("W h_nextn_dev_alloc: failed to allocate the h_nextn device buffer"))
+        tunnel_src = (ROOT / "templates/tunnel_client.py").read_text(encoding="utf-8")
+        self.assertIn("tunnel-process.proc.json", tunnel_src)
+        self.assertIn("ct_stop_marked_proc", tunnel_src)
 
     def test_stage_file_prefers_drive_backup_when_hf_download_fails(self):
         payload = b"GGUF-qwen4-test-shard"
@@ -249,6 +300,49 @@ class Qwen435BServerArgsAndStagingTest(unittest.TestCase):
             self.assertTrue((m_path.parent / "model-00002-of-00002.gguf").is_file())
             self.assertIsNotNone(p_path)
             self.assertIsNotNone(mtp_path)
+
+    def test_stage_orcarouter_returns_no_sidecars(self):
+        payload = b"orcarouter-gguf"
+        spec_patch = {
+            "orcarouter-Mix-33G": {
+                "repo": "orcarouter/Qwen4-35B-A3B-abliterated-GGUF",
+                "revision": "rev-orca",
+                "family": "orcarouter",
+                "mtp_key": "",
+                "trunk_mib": 20_582,
+                "ple_mib": 10_987,
+                "moe_layer_mib": 420,
+                "embedded_mtp": True,
+                "vision_supported": False,
+                "gated": True,
+                "files": [
+                    {"name": "Qwen4-35B-A3B-abliterated-Mix-33G.gguf", "size": len(payload), "sha256": hashlib.sha256(payload).hexdigest()},
+                ],
+                "size": len(payload),
+                "weights_mib": 1,
+            }
+        }
+
+        def fake_dl(repo_id, filename, revision, local_dir):
+            out = Path(local_dir) / filename
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(payload)
+            return str(out)
+
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.dict(rt.PINNED_QUANT_SPECS, spec_patch), \
+             patch.object(rt, "_hf_client", return_value=(None, fake_dl)):
+            m_path, p_path, mtp_path = rt.stage_model_and_sidecars(
+                repo="orcarouter/Qwen4-35B-A3B-abliterated-GGUF",
+                quant="mix-33g",
+                enable_vision=True,
+                enable_mtp=True,
+                work_dir=Path(tmp),
+                log=lambda _m: None,
+            )
+            self.assertEqual(m_path.name, "Qwen4-35B-A3B-abliterated-Mix-33G.gguf")
+            self.assertIsNone(p_path)
+            self.assertIsNone(mtp_path)
 
 
 class Qwen435BServiceCliTest(unittest.TestCase):

@@ -215,24 +215,54 @@ def run_tunnel(ctx):
         raise ValueError('Unsupported tunnel transport')
     # Stop only the tunnel previously started by this notebook (PID + proc
     # start time prevent accidental termination after PID reuse).
-    marker=work/'tunnel-process.json'
+    marker=work/'tunnel-process.proc.json'
+    legacy_marker=work/'tunnel-process.json'
     def identity(pid):
         try:
             stat=Path(f'/proc/{pid}/stat').read_text().rsplit(')',1)[1].split()
             return stat[19]
         except OSError:
             return None
+    def _stop_marker(path):
+        if not path.exists():
+            return False
+        stopped=False
+        try:
+            previous=json.loads(path.read_text())
+        except (OSError, ValueError):
+            previous={}
+        pid=int(previous.get('pid') or 0)
+        start_time=previous.get('start_time')
+        if pid>0 and start_time and identity(pid)==start_time:
+            for sig in (signal.SIGTERM,signal.SIGKILL):
+                if identity(pid) is None:
+                    break
+                try:
+                    os.killpg(os.getpgid(pid),sig)
+                except OSError:
+                    try:
+                        os.kill(pid,sig)
+                    except OSError:
+                        break
+                for _ in range(50):
+                    if identity(pid) is None:
+                        break
+                    time.sleep(.1)
+            stopped=True
+        path.unlink(missing_ok=True)
+        return stopped
+    had_prev=marker.exists() or legacy_marker.exists()
+    stopped_prev=False
     if ctx.get('ct_stop_marked_proc') is not None:
         stop_fn = ctx['ct_stop_marked_proc']
         stop_fn('tunnel-process')
-    elif marker.exists():
-        previous=json.loads(marker.read_text())
-        if previous.get('start_time') and identity(previous['pid'])==previous['start_time']:
-            os.kill(previous['pid'],signal.SIGTERM)
-            for _ in range(50):
-                if identity(previous['pid']) is None:
-                    break
-                time.sleep(.1)
+        stopped_prev=had_prev
+    else:
+        stopped_prev=_stop_marker(marker)
+    if _stop_marker(legacy_marker):
+        stopped_prev=True
+    if stopped_prev:
+        time.sleep(.5)
     def spawn(name,args):
         _touch_private_log(work/(name+'.log'))
         proc=ctx['ct_spawn'](name,args)

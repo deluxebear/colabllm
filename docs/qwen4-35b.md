@@ -18,9 +18,9 @@
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **G4（默认，95.6 GiB / 176 GiB RAM）** | `ggml-org-Q8_0` | DDR5 内存 | 启用 (`auto`) | 启用 | **`1,048,576` (1M)** | `38,645 MiB` / `0` / `15,056 MiB` |
 | **H100 / A100-80G** (`80 GiB`) | `ggml-org-Q8_0` | DDR5 内存 | 启用 (`auto`) | 启用 | **`1,048,576` (1M)** | `38,645 MiB` / `0` / `15,056 MiB` |
-| **A100-40G** (`40 GiB`) | `ggml-org-Q4_K_M` | DDR5 内存 | 启用 (`auto`) | 启用 | `999,424` (`976K`；`--no-mtp` 可跑满 1M) | `22,976 MiB` / `0` / `14,354.8 MiB` |
-| **L4** (`22.5 GiB` / `53 GiB RAM`) | `unsloth-UD-IQ4_XS` | DDR5 内存 | 关闭 (`auto`) | 启用 | `262,144` (`256K`) | `15,950 MiB` / `11` 层 (`4,477 MiB`) / `3,496 MiB` |
-| **T4** (`15 GiB` / `12.7 GiB RAM`) | `unsloth-UD-Q3_K_XL` | SSD `mmap` 懒加载 | 关闭 (`auto`) | 启用 | `32,768` (`32K`) | `11,045 MiB` / `23` 层 (`8,280 MiB`) / `521 MiB` |
+| **A100-40G** (`40 GiB`) | `ggml-org-Q4_K_M` | DDR5 内存 | 启用 (`auto`) | 启用 | `737,280` (`720K`；`--no-mtp` 可达 `960K`) | `22,976 MiB` / `0` / `10,614.8 MiB` |
+| **L4** (`22.5 GiB` / `53 GiB RAM`) | `unsloth-UD-IQ4_XS` | DDR5 内存 | 关闭 (`auto`) | 启用 | `262,144` (`256K`) | `13,508 MiB` / `17` 层 (`6,919 MiB`) / `3,496 MiB` |
+| **T4** (`15 GiB` / `12.7 GiB RAM`) | `unsloth-UD-Q3_K_XL` | SSD `mmap` 懒加载 | 关闭 (`auto`) | 启用 | `16,384` (`16K`) | `10,685 MiB` / `24` 层 (`8,640 MiB`) / `308.5 MiB` |
 
 可在本地离线预览各 GPU 档位或自定义量化、上下文与 MTP 的显存规划：
 
@@ -31,7 +31,18 @@ colabllm qwen4-35b plan --preset G4 --quant bf16
 colabllm qwen4-35b plan --preset G4 --parallel 2
 colabllm qwen4-35b plan --preset A100-40G --no-mtp
 colabllm qwen4-35b plan --preset L4
+colabllm qwen4-35b plan --preset A100-40G --quant mix-33g
+colabllm qwen4-35b plan --preset L4 --quant mix-31g
 ```
+
+## 可选去审查（Abliterated）预设：`orcarouter/Qwen4-35B-A3B-abliterated-GGUF`
+
+默认仍是免 Token 的官方 `ggml-org-Q8_0`；若需要去审查版本，可通过 `--quant mix-33g` 或 `--quant mix-31g` 一键切换至 `orcarouter/Qwen4-35B-A3B-abliterated-GGUF`：
+
+- **内置 MTP（无需外挂 `-md`）**：MTP 头已内嵌在单文件 GGUF 中，服务端自动传 `--spec-type draft-mtp --spec-draft-n-max <N>`。
+- **纯文本（自动禁用视觉）**：该仓库不含 `mmproj`，规划器会自动关闭视觉下载与挂载。
+- **门控仓库（需 Hugging Face Token）**：须先在 Hugging Face 网页同意仓库访问协议，并在启动时传 `--hf-token <TOKEN>`（或设置环境变量 `HF_TOKEN`）。
+- **显存门槛**：`Mix-33G`（`30.83 GiB`，GPU 主干 `~20.2 GiB`）可在 **A100-40G** 上 `0` CPU 卸载跑 **`880K`（`901,120`）+ 内置 MTP**，或加 `--no-mtp` 跑满 **1M** 上下文；`Mix-31G`（`28.76 GiB`，GPU 主干 `~18.1 GiB`）适合 **L4** 跑中长上下文（`256K`）。
 
 ## 启动与凭据
 
@@ -52,6 +63,10 @@ colabllm qwen4-35b up --domain --parallel 2 --context 1m
 colabllm qwen4-35b up --gpu A100 --domain
 colabllm qwen4-35b up --gpu L4 --domain
 colabllm qwen4-35b up --gpu T4 --domain
+
+# 去审查版（门控仓库，需先同意 HF 条款并传入 --hf-token）
+colabllm qwen4-35b up --gpu A100 --quant mix-33g --hf-token HF_TOKEN --domain
+colabllm qwen4-35b up --gpu L4 --quant mix-31g --hf-token HF_TOKEN --domain
 
 # 可选关闭 MTP 或关闭 BF16 视觉
 colabllm qwen4-35b up --domain --no-mtp

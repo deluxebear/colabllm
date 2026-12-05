@@ -319,7 +319,11 @@ def configure_cli(
     up.add_argument(
         "--quant",
         dest="up_CT_QWEN4_QUANT",
-        help=f"GGUF quantization ('auto' -> G4/H100/A100-80G ggml-org-Q8_0, A100-40G ggml-org-Q4_K_M, L4 unsloth-UD-IQ4_XS, T4 unsloth-UD-Q3_K_XL; choices: {quant_list})",
+        help=(
+            f"GGUF quantization ('auto' -> G4/H100/A100-80G ggml-org-Q8_0, A100-40G ggml-org-Q4_K_M, "
+            f"L4 unsloth-UD-IQ4_XS, T4 unsloth-UD-Q3_K_XL; or gated abliterated 'mix-33g'/'mix-31g' with --hf-token; "
+            f"choices: {quant_list})"
+        ),
     )
     up.add_argument(
         "--alias",
@@ -361,7 +365,7 @@ def configure_cli(
         choices=tuple(HARDWARE_PRESETS),
         help="inspect a single Colab GPU preset (G4, H100, A100-80G, A100-40G, L4, T4)",
     )
-    plan_p.add_argument("--quant", default=DEFAULT_QUANT, help="quantization ('auto', 'ggml-org-Q8_0', 'ggml-org-BF16', 'ggml-org-Q4_K_M', 'unsloth-UD-IQ4_XS', ...)")
+    plan_p.add_argument("--quant", default=DEFAULT_QUANT, help="quantization ('auto', 'ggml-org-Q8_0', 'ggml-org-BF16', 'mix-33g', 'mix-31g', 'unsloth-UD-IQ4_XS', ...)")
     plan_p.add_argument("--vram-gb", type=float, help="custom GPU VRAM in GiB (0 for CPU-only)")
     plan_p.add_argument("--ram-gb", type=float, help="custom system RAM in GiB (default: 176 when --vram-gb is set)")
     _add_planning_options(plan_p)

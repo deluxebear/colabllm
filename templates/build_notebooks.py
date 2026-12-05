@@ -2202,7 +2202,7 @@ with ThreadPoolExecutor(max_workers=2) as _pool:
         stage_model_and_sidecars,
         repo=CFG["repo"],
         quant=HW_PLAN["quant"],
-        enable_vision=CFG["enable_vision"],
+        enable_vision=HW_PLAN["enable_vision"],
         enable_mtp=HW_PLAN["enable_mtp"],
         work_dir=QWEN4_WORK,
         drive_backup_root=DRIVE_BACKUP_ROOT,
@@ -2221,7 +2221,7 @@ with ThreadPoolExecutor(max_workers=2) as _pool:
     BIN_DIR, LLAMA_ENV, PINNED_COMMIT = _f_runtime.result()
     MODEL_PATH, PROJECTOR_PATH, MTP_PATH = _f_model.result()
 
-if MTP_PATH is None:
+if MTP_PATH is None and not HW_PLAN.get("embedded_mtp"):
     HW_PLAN["enable_mtp"] = False
 
 QWEN4_SETUP_OK = True
@@ -2253,9 +2253,10 @@ def start_service():
         reasoning=CFG["reasoning"],
     )
     SPAWN_LOG_OFFSET = ct_log_size("llama-server")
+    mtp_active_start = bool(HW_PLAN.get("enable_mtp") and (HW_PLAN.get("embedded_mtp") or MTP_PATH is not None))
     q4log(
         f"Starting llama-server on 127.0.0.1:{SERVICE_PORT} | quant={HW_PLAN['quant']} ctx={HW_PLAN['context']} "
-        f"ple_in_ram={HW_PLAN['ple_in_ram']} mtp={bool(MTP_PATH and HW_PLAN.get('enable_mtp'))}(n={HW_PLAN.get('mtp_draft_max')}) "
+        f"ple_in_ram={HW_PLAN['ple_in_ram']} mtp={mtp_active_start}(n={HW_PLAN.get('mtp_draft_max')}) "
         f"mode={HW_PLAN['mode']} kv={HW_PLAN['cache_type']} "
         f"batch={HW_PLAN['batch']}/{HW_PLAN['ubatch']} reasoning={CFG['reasoning']}"
     )
@@ -2292,43 +2293,80 @@ def auth_check(base, key):
             raise RuntimeError(f"Authentication test failed on {base}: expected {expected}, got {code}")
 
 LOCAL_BASE = f"http://127.0.0.1:{SERVICE_PORT}"
-ctx_fallback = [786_432, 524_288, 262_144, 196_608, 131_072, 65_536, 32_768, 16_384]
+ctx_fallback = [884_736, 786_432, 655_360, 524_288, 262_144, 196_608, 131_072, 65_536, 32_768, 16_384]
 ctx_idx = 0
 deadline = time.monotonic() + 900
 last_notice = 0.0
+smoke_payload = {
+    "model": CFG["alias"],
+    "messages": [{"role": "user", "content": "只输出四个字：部署成功"}],
+    "max_tokens": 128,
+    "temperature": 0,
+    "chat_template_kwargs": {"enable_thinking": False},
+}
+local_reply = ""
+
+def _retry_with_stepdown(proc_ref, recent_log, reason):
+    global ctx_idx
+    if HW_PLAN.get("context_auto") and ctx_idx < len(ctx_fallback) and looks_like_oom(recent_log):
+        prev_ctx = HW_PLAN["context"]
+        while ctx_idx < len(ctx_fallback) and ctx_fallback[ctx_idx] >= prev_ctx:
+            ctx_idx += 1
+        if ctx_idx < len(ctx_fallback):
+            next_ctx = ctx_fallback[ctx_idx]
+            ctx_idx += 1
+            ct_stop_proc(proc_ref)
+            HW_PLAN["context"] = next_ctx
+            HW_PLAN["kv_cache_mib"] = estimate_kv_cache_mib(
+                next_ctx, HW_PLAN["cache_type"], HW_PLAN["parallel"], enable_mtp=bool(HW_PLAN.get("enable_mtp"))
+            )
+            q4log(f"{reason} at ctx={prev_ctx}; stepping down to ctx={next_ctx} and retrying")
+            PROCS["service"] = (start_service(), start_service)
+            return True
+    if HW_PLAN.get("enable_mtp") and str(CFG.get("mtp", "auto")).lower() == "auto":
+        ct_stop_proc(proc_ref)
+        HW_PLAN["enable_mtp"] = False
+        HW_PLAN["kv_cache_mib"] = estimate_kv_cache_mib(
+            HW_PLAN["context"], HW_PLAN["cache_type"], HW_PLAN["parallel"], enable_mtp=False
+        )
+        q4log(f"{reason} with MTP enabled in auto mode; retrying without MTP draft:\n" + recent_log[-500:])
+        PROCS["service"] = (start_service(), start_service)
+        return True
+    return False
 
 while time.monotonic() < deadline:
     proc = PROCS["service"][0]
     if proc.poll() is not None:
         recent_log = ct_log_since("llama-server", SPAWN_LOG_OFFSET)
-        if HW_PLAN.get("context_auto") and ctx_idx < len(ctx_fallback) and looks_like_oom(recent_log):
-            prev_ctx = HW_PLAN["context"]
-            while ctx_idx < len(ctx_fallback) and ctx_fallback[ctx_idx] >= prev_ctx:
-                ctx_idx += 1
-            if ctx_idx < len(ctx_fallback):
-                next_ctx = ctx_fallback[ctx_idx]
-                ctx_idx += 1
-                HW_PLAN["context"] = next_ctx
-                HW_PLAN["kv_cache_mib"] = estimate_kv_cache_mib(
-                    next_ctx, HW_PLAN["cache_type"], HW_PLAN["parallel"], enable_mtp=bool(HW_PLAN.get("enable_mtp"))
-                )
-                q4log(f"Startup OOM at ctx={prev_ctx}; stepping down to ctx={next_ctx} and retrying")
-                PROCS["service"] = (start_service(), start_service)
-                continue
-        if HW_PLAN.get("enable_mtp") and str(CFG.get("mtp", "auto")).lower() == "auto":
-            HW_PLAN["enable_mtp"] = False
-            HW_PLAN["kv_cache_mib"] = estimate_kv_cache_mib(
-                HW_PLAN["context"], HW_PLAN["cache_type"], HW_PLAN["parallel"], enable_mtp=False
-            )
-            q4log("llama-server exited during MTP startup in auto mode; retrying without MTP draft:\n" + recent_log[-500:])
-            PROCS["service"] = (start_service(), start_service)
+        if _retry_with_stepdown(proc, recent_log, "Startup OOM"):
             continue
         raise RuntimeError("llama-server exited during load:\n" + ct_tail("llama-server", 60))
+    health_ok = False
     try:
-        if http_json(LOCAL_BASE + "/health", API_TOKEN, timeout=10)[0] == 200:
-            break
+        health_ok = http_json(LOCAL_BASE + "/health", API_TOKEN, timeout=10)[0] == 200
     except (OSError, ValueError):
-        pass
+        health_ok = False
+    if health_ok:
+        recent_log = ct_log_since("llama-server", SPAWN_LOG_OFFSET)
+        if looks_like_oom(recent_log):
+            if _retry_with_stepdown(proc, recent_log, "Load OOM warning"):
+                continue
+            raise RuntimeError("llama-server reported VRAM OOM during load:\n" + ct_tail("llama-server", 60))
+        if HW_PLAN.get("ple_in_ram"):
+            evict_gguf_page_cache(MODEL_PATH.parent, q4log)
+        try:
+            w_code, w_resp = http_json(LOCAL_BASE + "/v1/chat/completions", API_TOKEN, smoke_payload, timeout=120)
+        except (OSError, ValueError) as err:
+            w_code, w_resp = 0, {"error": str(err)}
+        if w_code == 200 and proc.poll() is None:
+            msg_obj = ((w_resp.get("choices") or [{}])[0].get("message") or {})
+            local_reply = msg_obj.get("content") or msg_obj.get("reasoning_content") or ""
+            break
+        time.sleep(0.5)
+        recent_log = ct_log_since("llama-server", SPAWN_LOG_OFFSET)
+        if _retry_with_stepdown(proc, recent_log, f"Local warmup failed (HTTP {w_code})"):
+            continue
+        raise RuntimeError(f"Local warmup completion failed (HTTP {w_code}):\n" + ct_tail("llama-server", 60))
     if time.monotonic() - last_notice > 30:
         q4log(
             f"Waiting for model load / warmup (quant={HW_PLAN['quant']}, mtp={HW_PLAN.get('enable_mtp')}, ctx={HW_PLAN['context']}) | "
@@ -2339,9 +2377,6 @@ while time.monotonic() < deadline:
 else:
     raise RuntimeError("Model load timeout:\n" + ct_tail("llama-server", 60))
 
-if HW_PLAN.get("ple_in_ram"):
-    evict_gguf_page_cache(MODEL_PATH.parent, q4log)
-
 auth_check(LOCAL_BASE, API_TOKEN)
 code, props = http_json(LOCAL_BASE + "/props", API_TOKEN, timeout=20)
 allocated = (props.get("default_generation_settings") or {}).get("n_ctx")
@@ -2350,10 +2385,10 @@ if code != 200 or allocated != HW_PLAN["context"]:
 vision_enabled = bool((props.get("modalities") or {}).get("vision", False))
 if PROJECTOR_PATH is not None and HW_PLAN.get("enable_vision", True) and not vision_enabled:
     raise RuntimeError("Vision projector configured but server does not advertise vision")
-mtp_active = bool(MTP_PATH is not None and HW_PLAN.get("enable_mtp", False))
+mtp_active = bool(HW_PLAN.get("enable_mtp", False) and (HW_PLAN.get("embedded_mtp") or MTP_PATH is not None))
 q4log(
     f"Local verified: auth=401/401/200, quant={HW_PLAN['quant']}, mtp={mtp_active}, n_ctx={allocated}, "
-    f"vision={vision_enabled}, mode={HW_PLAN['mode']}, kv={HW_PLAN['cache_type']}"
+    f"vision={vision_enabled}, mode={HW_PLAN['mode']}, kv={HW_PLAN['cache_type']}, warmup={local_reply.strip()[:40]!r}"
 )
 
 # Public endpoint verification (DNS/edge propagation can take a few seconds)
@@ -2365,13 +2400,6 @@ ct_public_gate(
     timeout=180,
     interval=8,
 )
-smoke_payload = {
-    "model": CFG["alias"],
-    "messages": [{"role": "user", "content": "只输出四个字：部署成功"}],
-    "max_tokens": 128,
-    "temperature": 0,
-    "chat_template_kwargs": {"enable_thinking": False},
-}
 code, resp = http_json(PUBLIC_URL + "/v1/chat/completions", API_TOKEN, smoke_payload, timeout=120)
 if code != 200:
     raise RuntimeError(f"Public smoke completion failed: HTTP {code}")
