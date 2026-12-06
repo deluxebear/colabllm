@@ -188,6 +188,19 @@ class RepoHygieneTest(unittest.TestCase):
         gd.prepare_up(types.SimpleNamespace())
         self.assertEqual(gd.SERVICE.env, gd_baseline)
 
+        pv = load_service("paddleocr-vl")
+        pv_baseline = dict(pv.SERVICE.env)
+        pv.prepare_up(types.SimpleNamespace(
+            up_CT_PADDLEOCR_VL_GPU_MEM_UTIL="0.70",
+            up_CT_PADDLEOCR_VL_LAYOUT_DEVICE="cpu",
+            up_CT_PADDLEOCR_VL_VLM_ONLY="1",
+        ))
+        self.assertEqual(pv.SERVICE.env["CT_PADDLEOCR_VL_GPU_MEM_UTIL"], "0.70")
+        self.assertEqual(pv.SERVICE.env["CT_PADDLEOCR_VL_LAYOUT_DEVICE"], "cpu")
+        self.assertEqual(pv.SERVICE.env["CT_PADDLEOCR_VL_VLM_ONLY"], "1")
+        pv.prepare_up(types.SimpleNamespace())
+        self.assertEqual(pv.SERVICE.env, pv_baseline)
+
         ml = load_service("ming-layer")
         ml_baseline = dict(ml.SERVICE.env)
         ml.prepare_up(types.SimpleNamespace(
@@ -248,7 +261,7 @@ class RepoHygieneTest(unittest.TestCase):
             "qwen-flash", "deepseek-coder", "nemotron-transcribe",
             "nemotron-embed", "nemotron-rerank", "nemotron-lightning",
             "indextts", "qwen3-tts", "drama3", "tangoflux", "minimax-h3-image",
-            "r2-migrate", "firecrawl-local", "oxr", "liteparse", "unlimited-svg", "granite-docling", "ming-layer", "inkling-2-mini", "qwen4-35b",
+            "r2-migrate", "firecrawl-local", "oxr", "liteparse", "unlimited-svg", "granite-docling", "paddleocr-vl", "ming-layer", "inkling-2-mini", "qwen4-35b",
         ):
             alias = load_service(name).SERVICE.default_hostname
             self.assertTrue(alias and "." not in alias, (name, alias))

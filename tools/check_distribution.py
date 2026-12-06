@@ -181,6 +181,7 @@ def check(artifact):
             'unlimited-ocr': ('ocr', 'job', 'resume'),
             'unlimited-svg': ('convert', 'models', 'history', 'ls-drive'),
             'granite-docling': ('parse', 'models', 'history', 'ls-drive'),
+            'paddleocr-vl': ('parse', 'models', 'history', 'ls-drive'),
             'ming-layer': ('decompose', 'models', 'history', 'ls-drive'),
             'oxr': ('parse',),
             'liteparse': ('parse', 'compare', 'inspect', 'models'),

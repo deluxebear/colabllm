@@ -6652,6 +6652,459 @@ ct_watchdog(
 )
 '''
 
+# --------------------------------------------------------------------------- paddleocr-vl (L4 / T4 / A100 / H100 / G4 · PaddlePaddle/PaddleOCR-VL-1.8 + PP-DocLayoutV4 + Web UI behind Caddy)
+PADDLEOCR_VL_CFG = dict(
+    name="paddleocr-vl",
+    service_port=8000,
+    auth="caddy",
+    public_port=18080,
+    health_path="/health",
+    ready_timeout=3600,
+)
+
+PADDLEOCR_VL_SETUP = r'''# @title 1. Setup -- vLLM 0.34.0 + PaddleOCR 3.8 (PP-DocLayoutV4) + PaddlePaddle/PaddleOCR-VL-1.8 on local SSD
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+MODEL_REPO = os.environ.get("CT_PADDLEOCR_VL_MODEL", "PaddlePaddle/PaddleOCR-VL-1.8").strip() or "PaddlePaddle/PaddleOCR-VL-1.8"
+MODEL_ALIAS = os.environ.get("CT_PADDLEOCR_VL_ALIAS", "PaddleOCR-VL-1.8-0.9B").strip() or "PaddleOCR-VL-1.8-0.9B"
+
+VLLM_PORT = int(os.environ.get("CT_PADDLEOCR_VL_VLLM_PORT", "8090"))
+VLLM_URL = f"http://127.0.0.1:{VLLM_PORT}/v1"
+GPU_MEM_UTIL = float(os.environ.get("CT_PADDLEOCR_VL_GPU_MEM_UTIL") or "0.65")
+if not 0.2 <= GPU_MEM_UTIL <= 0.95:
+    raise RuntimeError(f"CT_PADDLEOCR_VL_GPU_MEM_UTIL must be within 0.2-0.95, got {GPU_MEM_UTIL}")
+MAX_MODEL_LEN = int(os.environ.get("CT_PADDLEOCR_VL_MAX_MODEL_LEN") or "16384")
+if MAX_MODEL_LEN < 2048:
+    raise RuntimeError(f"CT_PADDLEOCR_VL_MAX_MODEL_LEN must be >= 2048, got {MAX_MODEL_LEN}")
+MAX_BATCHED_TOKENS = int(os.environ.get("CT_PADDLEOCR_VL_MAX_BATCHED_TOKENS") or "16384")
+LAYOUT_DEVICE = (os.environ.get("CT_PADDLEOCR_VL_LAYOUT_DEVICE") or "gpu").strip().lower()
+if LAYOUT_DEVICE not in ("gpu", "cpu"):
+    raise RuntimeError(f"CT_PADDLEOCR_VL_LAYOUT_DEVICE must be 'gpu' or 'cpu', got {LAYOUT_DEVICE!r}")
+VLM_ONLY = os.environ.get("CT_PADDLEOCR_VL_VLM_ONLY", "0").strip() == "1"
+
+PV_WORK = Path("/content/paddleocr-vl")
+VLLM_VENV = PV_WORK / "vllm-venv"
+VLLM_PY = str(VLLM_VENV / "bin" / "python")
+APP_VENV = PV_WORK / "app-venv"
+APP_PY = str(APP_VENV / "bin" / "python")
+PADDLEX_CACHE = PV_WORK / "paddlex-cache"
+MODEL_DIR = PV_WORK / "model" / MODEL_REPO.split("/")[-1]
+for _d in (PV_WORK, PADDLEX_CACHE, MODEL_DIR.parent):
+    _d.mkdir(parents=True, exist_ok=True)
+
+def pvlog(msg):
+    print(time.strftime("[%F %T] [paddleocr-vl] ") + msg, flush=True)
+
+_gpu_line = ct_gpu_stat("name,memory.total,compute_cap").splitlines()[0]
+if _gpu_line == "cpu/no-gpu":
+    raise RuntimeError("PaddleOCR-VL-1.8 requires an NVIDIA GPU (T4 / L4 / A100 / H100 / G4); got CPU runtime")
+_gpu_name, _gpu_mem, _gpu_cc = (x.strip() for x in _gpu_line.split(","))
+GPU_TOTAL_GIB = float(_gpu_mem.split()[0]) / 1024.0
+GPU_CC_VAL = float(_gpu_cc)
+VLLM_DTYPE = "bfloat16" if GPU_CC_VAL >= 8.0 else "float16"
+MAX_NUM_SEQS = int(os.environ.get("CT_PADDLEOCR_VL_MAX_NUM_SEQS") or ("16" if GPU_TOTAL_GIB < 32 else "32" if GPU_TOTAL_GIB < 64 else "64"))
+if MAX_NUM_SEQS < 1:
+    raise RuntimeError(f"CT_PADDLEOCR_VL_MAX_NUM_SEQS must be >= 1, got {MAX_NUM_SEQS}")
+GPU_INFO_STR = f"{_gpu_name} {GPU_TOTAL_GIB:.1f} GiB sm{_gpu_cc}"
+
+pvlog(
+    f"Runtime: {GPU_INFO_STR} | model={MODEL_REPO} alias={MODEL_ALIAS} dtype={VLLM_DTYPE} "
+    f"max_num_seqs={MAX_NUM_SEQS} max_model_len={MAX_MODEL_LEN} gpu_mem_util={GPU_MEM_UTIL} "
+    f"layout_device={LAYOUT_DEVICE} vlm_only={VLM_ONLY}"
+)
+
+(PV_WORK / "colab_cache.py").write_text(__PV_CACHE_SOURCE__, encoding="utf-8")
+sys.path.insert(0, str(PV_WORK))
+from colab_cache import restore_cache, save_cache
+
+CACHE_KEY = f"paddleocr-vl-vllm0.34.0-py312-sm{_gpu_cc.replace('.', '')}"
+CACHE_ARCHIVES = Path(DATA_DIR) / "cache-archives"
+CACHE_DIRS = {name: PV_WORK / name for name in ("vllm-cache", "triton-cache", "flashinfer-cache", "inductor-cache")}
+CACHE_ENV = {
+    "VLLM_CACHE_ROOT": str(CACHE_DIRS["vllm-cache"]),
+    "TRITON_CACHE_DIR": str(CACHE_DIRS["triton-cache"]),
+    "FLASHINFER_WORKSPACE_BASE": str(CACHE_DIRS["flashinfer-cache"]),
+    "TORCHINDUCTOR_CACHE_DIR": str(CACHE_DIRS["inductor-cache"]),
+}
+for _local in CACHE_DIRS.values():
+    _local.mkdir(parents=True, exist_ok=True)
+    try:
+        restore_cache(_local, Path(DATA_DIR) / _local.name, CACHE_ARCHIVES, CACHE_KEY, pvlog)
+    except (OSError, ValueError) as err:
+        pvlog(f"Cache restore warning ({_local.name}): {err}; continuing")
+
+if not shutil.which("uv"):
+    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-U", "uv"], check=True)
+UV = shutil.which("uv") or "uv"
+
+def run_logged(cmd, log_path, env=None, cwd=None):
+    with open(log_path, "a", encoding="utf-8") as f:
+        f.write(f"\n$ {' '.join(str(x) for x in cmd)}\n")
+        f.flush()
+        res = subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT, env=env, cwd=cwd, text=True)
+    if res.returncode != 0:
+        tail = "".join(open(log_path, errors="replace").readlines()[-45:])
+        raise RuntimeError(f"Command failed ({res.returncode}): {' '.join(str(x) for x in cmd[:5])}\n{tail}")
+
+def prepare_vllm_env():
+    env_log = PV_WORK / "vllm-env.log"
+    marker = VLLM_VENV / ".ct_pv_vllm_ready"
+    vllm_spec = os.environ.get("CT_PADDLEOCR_VL_VLLM_SPEC", "vllm==0.34.0").strip() or "vllm==0.34.0"
+    sig = f"{vllm_spec} pillow>=13.0.0 torchvision py312\n"
+    if marker.is_file() and marker.read_text() == sig and Path(VLLM_PY).is_file():
+        if subprocess.run([VLLM_PY, "-c", "import vllm, transformers, torchvision, PIL"], capture_output=True, timeout=300).returncode == 0:
+            pvlog(f"Reusing existing {vllm_spec} virtualenv")
+            return VLLM_VENV
+    pvlog(f"Installing {vllm_spec} + torchvision (log: {env_log})...")
+    run_logged([UV, "venv", "--python", "3.12", "--seed", "--clear", str(VLLM_VENV)], env_log)
+    run_logged(
+        [
+            UV, "pip", "install", "--python", VLLM_PY,
+            vllm_spec,
+            "pillow>=13.0.0",
+            "torchvision",
+        ],
+        env_log,
+    )
+    marker.write_text(sig, encoding="utf-8")
+    pvlog(f"{vllm_spec} virtualenv ready")
+    return VLLM_VENV
+
+def prepare_app_env():
+    app_log = PV_WORK / "app-env.log"
+    marker = APP_VENV / ".ct_pv_app_ready"
+    paddle_idx = "https://www.paddlepaddle.org.cn/packages/stable/cu129/" if GPU_CC_VAL >= 10.0 else "https://www.paddlepaddle.org.cn/packages/stable/cu126/"
+    paddle_pkg = "paddlepaddle==3.3.1" if LAYOUT_DEVICE == "cpu" else "paddlepaddle-gpu==3.3.1"
+    sig = f"pypdfium2>=4.30.0 pillow>=10,<14 vlm_only={VLM_ONLY} {paddle_pkg} {paddle_idx if LAYOUT_DEVICE == 'gpu' else 'cpu'} paddleocr==3.8.0 py312\n"
+    if marker.is_file() and marker.read_text() == sig and Path(APP_PY).is_file():
+        probe = "import pypdfium2, PIL" if VLM_ONLY else "import pypdfium2, PIL, paddle, paddleocr"
+        if subprocess.run([APP_PY, "-c", probe], capture_output=True, timeout=180).returncode == 0:
+            pvlog("Reusing existing app virtualenv")
+            return APP_VENV
+    pvlog(f"Installing app virtualenv (vlm_only={VLM_ONLY}, layout={LAYOUT_DEVICE}; log: {app_log})...")
+    run_logged([UV, "venv", "--python", "3.12", "--seed", "--clear", str(APP_VENV)], app_log)
+    run_logged(
+        [UV, "pip", "install", "--python", APP_PY, "pypdfium2>=4.30.0", "pillow>=10.0.0,<14.0.0"],
+        app_log,
+    )
+    if not VLM_ONLY:
+        if LAYOUT_DEVICE == "cpu":
+            run_logged([UV, "pip", "install", "--python", APP_PY, paddle_pkg, "paddleocr[doc-parser]==3.8.0"], app_log)
+        else:
+            run_logged(
+                [
+                    UV, "pip", "install", "--python", APP_PY,
+                    "--index-strategy", "unsafe-best-match",
+                    "--extra-index-url", paddle_idx,
+                    paddle_pkg,
+                    "paddleocr[doc-parser]==3.8.0",
+                ],
+                app_log,
+            )
+    marker.write_text(sig, encoding="utf-8")
+    pvlog("App virtualenv ready")
+    return APP_VENV
+
+REQUIRED_PV_FILES = (
+    "config.json",
+    "preprocessor_config.json",
+    "tokenizer.json",
+    "tokenizer_config.json",
+    "chat_template.jinja",
+)
+
+def _model_complete():
+    if not MODEL_DIR.is_dir():
+        return False
+    for rel in REQUIRED_PV_FILES:
+        p = MODEL_DIR / rel
+        if not p.is_file() or p.stat().st_size == 0:
+            return False
+    shards = sorted(MODEL_DIR.glob("model*.safetensors"))
+    if not shards:
+        return False
+    total_bytes = 0
+    for sp in shards:
+        if not sp.is_file() or sp.stat().st_size == 0:
+            return False
+        with sp.open("rb") as handle:
+            if handle.read(64).startswith(b"version https://git-lfs"):
+                return False
+        total_bytes += sp.stat().st_size
+    return total_bytes > 1_500_000_000
+
+def _cleanup_hf_temp():
+    for p in ("/root/.cache/huggingface/xet", "/root/.cache/huggingface/hub", str(MODEL_DIR / ".cache")):
+        shutil.rmtree(p, ignore_errors=True)
+
+def prepare_model():
+    dl_log = PV_WORK / "model-download.log"
+    marker = MODEL_DIR / ".ct_model_ready"
+    want_tag = f"{MODEL_REPO}@main"
+    if marker.is_file() and marker.read_text().strip() == want_tag and _model_complete():
+        pvlog(f"Reusing local SSD weights at {MODEL_DIR}")
+        return MODEL_DIR
+    _cleanup_hf_temp()
+    free_gb = shutil.disk_usage("/content").free / 1e9
+    pvlog(f"Downloading {want_tag} -> local SSD {MODEL_DIR} (free SSD: {free_gb:.1f} GB; log: {dl_log})...")
+    dl_env = {**os.environ, "HF_XET_CHUNK_CACHE_SIZE_BYTES": "0", "HF_HUB_ENABLE_HF_TRANSFER": "0"}
+    dl_env.pop("HF_XET_HIGH_PERFORMANCE", None)
+    dl_code = (
+        "import sys; from huggingface_hub import snapshot_download; "
+        "snapshot_download(repo_id=sys.argv[1], local_dir=sys.argv[2], max_workers=8, ignore_patterns=['.eval_results/*', '*.md'])"
+    )
+    try:
+        run_logged(
+            [UV, "run", "--no-project", "--python", "3.12", "--with", "huggingface_hub[hf_xet]>=0.34",
+             "python", "-c", dl_code, MODEL_REPO, str(MODEL_DIR)],
+            dl_log,
+            env=dl_env,
+        )
+    finally:
+        _cleanup_hf_temp()
+    if not _model_complete():
+        raise RuntimeError(f"Model download incomplete in {MODEL_DIR}")
+    marker.write_text(want_tag + "\n", encoding="utf-8")
+    total_gb = sum(p.stat().st_size for p in MODEL_DIR.rglob("*") if p.is_file()) / 1e9
+    pvlog(f"Model ready on local SSD: {MODEL_DIR} ({total_gb:.2f} GB)")
+    return MODEL_DIR
+
+with ThreadPoolExecutor(max_workers=3) as pool:
+    f_vllm = pool.submit(prepare_vllm_env)
+    f_app = pool.submit(prepare_app_env)
+    f_mod = pool.submit(prepare_model)
+    while not (f_vllm.done() and f_app.done() and f_mod.done()):
+        for fut in (f_vllm, f_app, f_mod):
+            if fut.done() and fut.exception():
+                raise fut.exception()
+        free_gb = shutil.disk_usage("/content").free / 1e9
+        pvlog(
+            f"Setup heartbeat | vllm_env={'done' if f_vllm.done() else 'running'} "
+            f"app_env={'done' if f_app.done() else 'running'} "
+            f"model={'done' if f_mod.done() else 'running'} | free_ssd={free_gb:.1f} GB"
+        )
+        time.sleep(20)
+    VLLM_VENV = f_vllm.result()
+    APP_VENV = f_app.result()
+    MODEL_DIR = f_mod.result()
+
+PADDLEOCR_VL_SETUP_OK = True
+pvlog(f"Setup complete: vllm_venv={VLLM_VENV} app_venv={APP_VENV} model={MODEL_DIR} data={DATA_DIR}")
+'''.replace("__PV_CACHE_SOURCE__", repr((ROOT / "templates/colab_cache.py").read_text()))
+
+PADDLEOCR_VL_SERVICE = r'''# @title 2. Service -- vLLM PaddleOCR-VL-1.8 (:8090) + PP-DocLayoutV4 & Web UI (:8000, 127.0.0.1)
+if not globals().get("PADDLEOCR_VL_SETUP_OK"):
+    raise RuntimeError("PaddleOCR-VL setup cell failed before completing staging; check traceback above.")
+
+(PV_WORK / "colab_asgi_common.py").write_text(__PV_ASGI_COMMON_SOURCE__, encoding="utf-8")
+(PV_WORK / "paddleocr_vl_ui.py").write_text(__PV_UI_SOURCE__, encoding="utf-8")
+(PV_WORK / "paddleocr_vl_app.py").write_text(__PV_APP_SOURCE__, encoding="utf-8")
+
+SERVED_NAMES = list(dict.fromkeys([m for m in (MODEL_REPO, MODEL_ALIAS, "PaddleOCR-VL-1.8", "paddleocr-vl") if m]))
+
+_cudnn_probe = subprocess.run(
+    [VLLM_PY, "-c", "import sysconfig; from pathlib import Path; p = Path(sysconfig.get_path('purelib')) / 'nvidia/cudnn/lib'; print(p if p.is_dir() else '')"],
+    capture_output=True, text=True, timeout=30,
+).stdout.strip()
+_ld_lib = os.environ.get("LD_LIBRARY_PATH", "")
+if _cudnn_probe:
+    _ld_lib = f"{_cudnn_probe}:{_ld_lib}" if _ld_lib else _cudnn_probe
+
+VLLM_ENV = {
+    **CACHE_ENV,
+    "PATH": f"{VLLM_VENV}/bin:/usr/local/cuda/bin:{os.environ.get('PATH', '')}",
+    "VIRTUAL_ENV": str(VLLM_VENV),
+    "CUDA_HOME": "/usr/local/cuda",
+    "VLLM_NO_USAGE_STATS": "1",
+    "DO_NOT_TRACK": "1",
+    "FLASHINFER_DISABLE_VERSION_CHECK": "1",
+}
+if _ld_lib:
+    VLLM_ENV["LD_LIBRARY_PATH"] = _ld_lib
+
+VLLM_ARGS = [
+    str(VLLM_VENV / "bin" / "vllm"), "serve", str(MODEL_DIR),
+    "--served-model-name", *SERVED_NAMES,
+    "--dtype", VLLM_DTYPE,
+    "--max-model-len", str(MAX_MODEL_LEN),
+    "--max-num-batched-tokens", str(MAX_BATCHED_TOKENS),
+    "--max-num-seqs", str(MAX_NUM_SEQS),
+    "--no-enable-prefix-caching",
+    "--mm-processor-cache-gb", "0",
+    "--trust-request-mm-kwargs",
+    "--gpu-memory-utilization", str(GPU_MEM_UTIL),
+    "--host", "127.0.0.1",
+    "--port", str(VLLM_PORT),
+]
+if os.environ.get("CT_PADDLEOCR_VL_TRUST_REMOTE_CODE", "1").strip() != "0":
+    VLLM_ARGS.append("--trust-remote-code")
+
+APP_ENV = {
+    "PYTHONUNBUFFERED": "1",
+    "PADDLE_PDX_CACHE_HOME": str(PADDLEX_CACHE),
+    "PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK": "True",
+    "CT_PADDLEOCR_VL_HOST": "127.0.0.1",
+    "CT_SERVICE_PORT": str(SERVICE_PORT),
+    "CT_DATA_DIR": str(DATA_DIR),
+    "CT_DRIVE_ROOT": "/content/drive/MyDrive",
+    "CT_PADDLEOCR_VL_VLLM_URL": VLLM_URL,
+    "CT_PADDLEOCR_VL_SERVED_NAMES": ",".join(SERVED_NAMES),
+    "CT_PADDLEOCR_VL_ALIAS": MODEL_ALIAS,
+    "CT_PADDLEOCR_VL_LAYOUT_DEVICE": LAYOUT_DEVICE,
+    "CT_PADDLEOCR_VL_VLM_ONLY": "1" if VLM_ONLY else "0",
+    "CT_PADDLEOCR_VL_MAX_MODEL_LEN": str(MAX_MODEL_LEN),
+    "CT_PADDLEOCR_VL_MAX_NUM_SEQS": str(MAX_NUM_SEQS),
+    "CT_PADDLEOCR_VL_GPU_INFO": GPU_INFO_STR,
+}
+
+for _name in ("service", "vllm"):
+    ct_stop_marked_proc(_name, timeout=30)
+subprocess.run(["pkill", "-f", f"port {VLLM_PORT}"], check=False)
+subprocess.run(["pkill", "-f", "paddleocr_vl_app.py"], check=False)
+time.sleep(1)
+
+def start_vllm():
+    pvlog(f"Starting vLLM PaddleOCR-VL-1.8 on 127.0.0.1:{VLLM_PORT} (served={SERVED_NAMES}, dtype={VLLM_DTYPE})")
+    return ct_spawn_marked("vllm", VLLM_ARGS, env=VLLM_ENV, cwd=str(PV_WORK))
+
+def start_service():
+    pvlog(f"Starting PaddleOCR-VL Web UI & API on 127.0.0.1:{SERVICE_PORT}")
+    return ct_spawn_marked("service", [APP_PY, str(PV_WORK / "paddleocr_vl_app.py")], env=APP_ENV, cwd=str(PV_WORK))
+
+PROCS["vllm"] = (start_vllm(), start_vllm)
+PROCS["service"] = (start_service(), start_service)
+pvlog(f"Processes launched (vllm=:{VLLM_PORT}, webui=:{SERVICE_PORT})")
+'''.replace("__PV_ASGI_COMMON_SOURCE__", repr((ROOT / "templates/colab_asgi_common.py").read_text())
+).replace("__PV_UI_SOURCE__", repr((ROOT / "templates/paddleocr_vl_ui.py").read_text())
+).replace("__PV_APP_SOURCE__", repr((ROOT / "templates/paddleocr_vl_app.py").read_text()))
+
+PADDLEOCR_VL_KEEPALIVE = r'''# @title 5. Ready + keep-alive -- wait for vLLM load, run warmup parse, verify auth, supervise
+if not globals().get("PADDLEOCR_VL_SETUP_OK") or "vllm" not in PROCS or "service" not in PROCS:
+    raise RuntimeError("PaddleOCR-VL service did not start because an earlier notebook cell failed.")
+
+LOCAL = f"http://127.0.0.1:{SERVICE_PORT}"
+CADDY_LOCAL = f"http://127.0.0.1:{PUBLIC_PORT}"
+UA = "Mozilla/5.0 (X11; Linux x86_64) colabllm-paddleocr-vl"
+
+def pv_http(url, *, method="GET", headers=None, body=None, timeout=30):
+    req = urllib.request.Request(url, data=body, method=method, headers={"User-Agent": UA, **(headers or {})})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, resp.headers, resp.read()
+    except urllib.error.HTTPError as err:
+        return err.code, err.headers, err.read()
+
+def pv_health(base=LOCAL, headers=None):
+    code, _, raw = pv_http(base + "/health", headers=headers, timeout=15)
+    return code, (json.loads(raw) if raw[:1] == b"{" else {})
+
+def pv_vllm_ready():
+    try:
+        code, _, raw = pv_http(VLLM_URL + "/models", timeout=10)
+        return code == 200 and any(m.get("id") for m in json.loads(raw).get("data") or ())
+    except Exception:
+        return False
+
+deadline = time.monotonic() + 2400
+last_notice = 0
+while True:
+    for _name in ("vllm", "service"):
+        if PROCS[_name][0].poll() is not None:
+            raise RuntimeError(f"{_name} exited during startup:\n" + ct_tail(_name, 80))
+    try:
+        code, info = pv_health()
+        if code == 200 and info.get("ok") and info.get("vllm_ready"):
+            break
+    except Exception:
+        info = {}
+    if time.monotonic() > deadline:
+        raise RuntimeError("PaddleOCR-VL stack not ready before timeout:\n" + ct_tail("vllm", 60) + ct_tail("service", 40))
+    if time.monotonic() - last_notice >= 30:
+        hint = (ct_tail("vllm", 3).strip().splitlines() or ["starting..."])[-1]
+        pvlog(f"Waiting for PaddleOCR-VL stack | {GPU_INFO_STR} | {hint[:110]}")
+        last_notice = time.monotonic()
+    time.sleep(5)
+pvlog(f"PaddleOCR-VL stack healthy ({GPU_INFO_STR})")
+
+_warm_mode = "element" if VLM_ONLY else "document"
+_warm_body = json.dumps({"use_sample": True, "mode": _warm_mode, "task": "ocr", "max_tokens": 512, "save_to_drive": False}).encode("utf-8")
+_t0 = time.monotonic()
+_wcode, _, _wraw = pv_http(
+    LOCAL + "/api/parse",
+    method="POST",
+    headers={"Content-Type": "application/json"},
+    body=_warm_body,
+    timeout=600,
+)
+_wdata = json.loads(_wraw) if _wraw[:1] == b"{" else {}
+if _wcode != 200 or not _wdata.get("ok"):
+    raise RuntimeError(f"PaddleOCR-VL warmup failed: HTTP {_wcode} {_wraw[:400]!r}\n" + ct_tail("vllm", 40) + ct_tail("service", 40))
+pvlog(f"Warmup {_warm_mode} parse OK in {time.monotonic() - _t0:.1f}s (pages={_wdata.get('pages_total', 1)})")
+
+for _local in CACHE_DIRS.values():
+    try:
+        save_cache(_local, CACHE_ARCHIVES, CACHE_KEY, pvlog)
+    except (OSError, ValueError) as err:
+        pvlog(f"Cache archive save warning ({_local.name}): {err}")
+
+def pv_verify_auth(base):
+    for p in ("/", "/health", "/v1/models"):
+        code, hdrs, _ = pv_http(base + p)
+        if code != 401:
+            raise RuntimeError(f"Unauthenticated GET {base}{p} returned {code}, expected 401")
+        if hdrs.get("Set-Cookie"):
+            raise RuntimeError(f"Public 401 on {base}{p} leaked Set-Cookie")
+    code, _, _ = pv_http(base + "/v1/models", headers={"Authorization": "Bearer invalid-token-probe"})
+    if code != 401:
+        raise RuntimeError(f"Invalid Bearer on {base}/v1/models returned {code}, expected 401")
+    code, info = pv_health(base, {"Authorization": f"Bearer {API_TOKEN}"})
+    if code != 200 or not info.get("ok"):
+        raise RuntimeError(f"Authenticated GET {base}/health returned {code}, expected 200")
+    mcode, _, mraw = pv_http(base + "/v1/models", headers={"Authorization": f"Bearer {API_TOKEN}"}, timeout=15)
+    mdata = json.loads(mraw) if mraw[:1] == b"{" else {}
+    mids = {m.get("id") for m in (mdata.get("data") or []) if isinstance(m, dict)}
+    for req_id in (MODEL_REPO, MODEL_ALIAS):
+        if req_id not in mids:
+            raise RuntimeError(f"Expected {req_id!r} in {base}/v1/models, got {sorted(mids)}")
+
+if AUTH == "caddy":
+    pv_verify_auth(CADDY_LOCAL)
+    pvlog("Local Caddy auth verified (Basic/Bearer)")
+ct_public_gate(PUBLIC_URL, lambda: pv_health(PUBLIC_URL, {"Authorization": f"Bearer {API_TOKEN}"})[0],
+               lambda: pv_verify_auth(PUBLIC_URL), pvlog, timeout=180, interval=8)
+pvlog(f"Public endpoint verified: {PUBLIC_URL}")
+if AUTH == "caddy" and not CREDS_FROM_ENV:
+    print(f"CT_CREDENTIALS user={AUTH_USER} pass={AUTH_PASS}")
+    print(f"API token: {API_TOKEN}")
+print(f"{SERVICE} is up: {PUBLIC_URL}")
+print("CT_READY", flush=True)
+
+def pv_stack_healthy():
+    if PROCS["service"][0].poll() is not None:
+        pvlog("PaddleOCR-VL web service exited; restarting...")
+        PROCS["service"] = (start_service(), start_service)
+    return pv_vllm_ready()
+
+def pv_heartbeat(uptime):
+    try:
+        _, info = pv_health()
+    except Exception as err:
+        info = {"error": type(err).__name__}
+    pvlog(f"heartbeat | up={uptime}s | vllm_ready={info.get('vllm_ready')} | {GPU_INFO_STR}")
+
+ct_watchdog(
+    pv_stack_healthy,
+    start_vllm,
+    pvlog,
+    service_key="vllm",
+    log_name="vllm",
+    dead_markers=("EngineDeadError", "EngineCore encountered a fatal error"),
+    heartbeat=pv_heartbeat,
+    heartbeat_interval=240,
+)
+'''
+
 # --------------------------------------------------------------------------- ming-layer (G4 / H100 · inclusionAI/Ming-Image-0.2-Design-Layer + Layer Studio Web UI behind Caddy)
 MING_LAYER_CFG = dict(
     name="ming-layer",
@@ -11008,6 +11461,16 @@ if __name__ == "__main__":
                    "JSON export, OpenAI `/v1/chat/completions` compatibility, and Google Drive persistence behind Caddy "
                    "Basic Auth / Bearer token.",
                    GRANITE_DOCLING_CFG, GRANITE_DOCLING_SETUP, GRANITE_DOCLING_SERVICE, keepalive=GRANITE_DOCLING_KEEPALIVE))
+    write(ROOT / "src/colabllm/services/paddleocr-vl.ipynb",
+          notebook("PaddleOCR-VL 1.8 (L4 / T4 / A100 / H100 / G4 · PP-DocLayoutV4 + 0.9B VLM OCR Workbench)",
+                   "Serves `PaddlePaddle/PaddleOCR-VL-1.8` (Apache 2.0, two-stage `PP-DocLayoutV4` quadrilateral "
+                   "layout & deformation rectification + 0.9B VLM recognition via `vllm==0.34.0`) on a Colab L4 GPU "
+                   "by default (also compatible with T4 / A100 / H100 / G4), paired with a bespoke Survey Desk Web UI "
+                   "(`GET /`), interactive quadrilateral & D2RO reading-order cross-highlighting, rectified page toggle, "
+                   "direct VLM element/spotting modes (`OCR:`, `Table Recognition:`, `Formula Recognition:`, "
+                   "`Chart Recognition:`, `Spotting:`, `Seal Recognition:`), OpenAI `/v1/chat/completions` "
+                   "compatibility, and Google Drive persistence behind Caddy Basic Auth / Bearer token.",
+                   PADDLEOCR_VL_CFG, PADDLEOCR_VL_SETUP, PADDLEOCR_VL_SERVICE, keepalive=PADDLEOCR_VL_KEEPALIVE))
     write(ROOT / "src/colabllm/services/ming-layer.ipynb",
           notebook("Ming-Image-0.2-Design-Layer (G4 / H100 · RGBA Layer Decomposition Studio & PSD Export)",
                    "Serves `inclusionAI/Ming-Image-0.2-Design-Layer` (MIT, 6B DiT + BailingMoeV2 MLLM + 4-ch RGBA VAE) "

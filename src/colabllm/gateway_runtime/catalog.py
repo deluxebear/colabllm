@@ -323,6 +323,19 @@ GATEWAY_RUNTIME_SPECS: dict[str, RuntimeGatewaySpec] = {
         default_slot_capacity=16,
         slot_capacity_env="CT_GRANITE_DOCLING_MAX_NUM_SEQS",
     ),
+    "paddleocr-vl": RuntimeGatewaySpec(
+        gateway_enabled=True,
+        mode="multimodal",
+        allowed_v1_routes=(
+            ("GET", "/v1/models"),
+            ("POST", "/v1/chat/completions"),
+        ),
+        allowed_v1_prefixes=(("GET", "/v1/models/"),),
+        media_fields=("image_url", "image", "source.url"),
+        drive_forbidden_fields=("save_to_drive", "save_drive_dir", "save_drive_path", "drive_only", "drive_path"),
+        default_slot_capacity=16,
+        slot_capacity_env="CT_PADDLEOCR_VL_MAX_NUM_SEQS",
+    ),
     "ming-layer": RuntimeGatewaySpec(
         gateway_enabled=True,
         mode="multimodal",

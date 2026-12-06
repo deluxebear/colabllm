@@ -40,7 +40,7 @@ class CliRegressionTest(unittest.TestCase):
 
     def test_public_help_lists_business_commands(self):
         expected = {'qwen3-tts': 'tts', 'indextts': 'tts', 'unlimited-ocr': 'ocr', 'unlimited-svg': 'convert',
-                    'granite-docling': 'parse', 'ming-layer': 'decompose', 'oxr': 'parse', 'liteparse': 'parse',
+                    'granite-docling': 'parse', 'paddleocr-vl': 'parse', 'ming-layer': 'decompose', 'oxr': 'parse', 'liteparse': 'parse',
                     'longcat-avatar': 'generate', 'openjutsu': 'swap', 'comfyui': 'pull-workflow',
                     'nemotron-transcribe': 'transcribe', 'nemotron-embed': 'embed',
                     'nemotron-rerank': 'rerank', 'nemotron-lightning': 'chat'}

@@ -43,6 +43,8 @@ colabllm liteparse up                    # 默认 A100（LiteParse + OCRia-1 / O
 colabllm liteparse parse ./document.pdf -O ./parsed
 colabllm granite-docling up              # 默认 L4（ibm-granite/granite-docling-v2-2b DocLang 解析，Workbench Web UI + API）
 colabllm granite-docling parse ./paper.pdf -o ./paper.md
+colabllm paddleocr-vl up                 # 默认 L4（PaddlePaddle/PaddleOCR-VL-1.8 + PP-DocLayoutV4，Survey Desk Web UI + API）
+colabllm paddleocr-vl parse ./paper.pdf -o ./paper.md
 colabllm ming-layer up                   # 默认 G4（inclusionAI/Ming-Image-0.2-Design-Layer 设计/角色/框选 RGBA 拆层，Studio Web UI + PSD API）
 colabllm ming-layer decompose ./poster.png --psd -O ./layers
 colabllm qwen3-tts up -i 2
@@ -330,6 +332,7 @@ GitHub Actions 在 Linux/macOS、Python 3.12/3.13/3.14 上运行本地测试、�
 | **SoMark OXR-1.0（SoMark 兼容文档解析 + Demo）** | `A100` | Caddy (Basic Auth + Bearer + SoMark 表单 `api_key`) | `https://oxr.example.com` | [docs/oxr.md](https://github.com/deluxebear/colabllm/blob/master/docs/oxr.md) |
 | **LiteParse（OCRia-1 + OCRia-nano-1 双模型解析 + Web UI）** | `A100` / `CPU` | Caddy (Basic Auth + Bearer) | `https://liteparse.example.com` | [docs/liteparse.md](https://github.com/deluxebear/colabllm/blob/master/docs/liteparse.md) |
 | **Granite Docling V2 2B（`ibm-granite/granite-docling-v2-2b` + Workbench Web UI）** | `L4` | Caddy (Basic Auth + Bearer) | `https://granite-docling.example.com` | [docs/granite-docling.md](https://github.com/deluxebear/colabllm/blob/master/docs/granite-docling.md) |
+| **PaddleOCR-VL 1.8（`PaddlePaddle/PaddleOCR-VL-1.8` + `PP-DocLayoutV4` + Web UI）** | `L4` | Caddy (Basic Auth + Bearer) | `https://paddleocr-vl.example.com` | [docs/paddleocr-vl.md](https://github.com/deluxebear/colabllm/blob/master/docs/paddleocr-vl.md) |
 | **Ming-Image-0.2-Design-Layer（RGBA 商业设计/2D 角色/框选拆层 + Studio Web UI）** | `G4` | Caddy (Basic Auth + Bearer) | `https://ming-layer.example.com` | [docs/ming-layer.md](https://github.com/deluxebear/colabllm/blob/master/docs/ming-layer.md) |
 | **LongCat-Video-Avatar 1.5** | `G4` | Caddy (Basic Auth + Bearer) | `https://longcat-avatar.example.com` | [docs/longcat-avatar.md](https://github.com/deluxebear/colabllm/blob/master/docs/longcat-avatar.md) |
 | **LongCat-Video** | `G4` | Caddy (Basic Auth + Bearer) | `https://longcat-video.example.com` | [docs/longcat-video.md](https://github.com/deluxebear/colabllm/blob/master/docs/longcat-video.md) |

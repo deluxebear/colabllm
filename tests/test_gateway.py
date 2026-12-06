@@ -674,6 +674,12 @@ class GatewayRoutingAndCatalogTests(GatewayTestMixin, unittest.TestCase):
             self.assertIn(("POST", "/v1/chat/completions"), gd_spec.allowed_v1_routes)
             self.assertIn("drive_path", gd_spec.drive_forbidden_fields)
 
+            self.assertEqual(parse_slot_capacity(GATEWAY_RUNTIME_SPECS["paddleocr-vl"], {"CT_PADDLEOCR_VL_MAX_NUM_SEQS": "8"}), 8)
+            pv_spec = GATEWAY_RUNTIME_SPECS["paddleocr-vl"]
+            self.assertTrue(pv_spec.gateway_enabled)
+            self.assertIn(("POST", "/v1/chat/completions"), pv_spec.allowed_v1_routes)
+            self.assertIn("drive_path", pv_spec.drive_forbidden_fields)
+
             self.assertEqual(parse_slot_capacity(GATEWAY_RUNTIME_SPECS["ming-layer"], {}), 1)
             ml_spec = GATEWAY_RUNTIME_SPECS["ming-layer"]
             self.assertTrue(ml_spec.gateway_enabled)

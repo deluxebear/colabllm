@@ -53,6 +53,7 @@ such as Torch, CUDA and NumPy are unnecessary; computation occurs in Colab.
 | SoMark-compatible PDF/image parsing (Markdown/JSON, layout, `/demo`) | `oxr` | [SoMark OXR](references/oxr.md) |
 | LiteParse PDF/image/Office parsing with selectable OCRia-1 & OCRia-nano-1 (Web UI + API) | `liteparse` | [LiteParse (OCRia-1 / OCRia-nano-1)](references/liteparse.md) |
 | Granite Docling V2 2B PDF/image DocLang parsing, layout boxes & Markdown/HTML/JSON export (Web UI + API) | `granite-docling` | [Granite Docling V2](references/granite-docling.md) |
+| PaddleOCR-VL 1.8 two-stage document parsing (`PP-DocLayoutV4` + 0.9B VLM), layout rectification & spotting (Web UI + API) | `paddleocr-vl` | [PaddleOCR-VL 1.8](references/paddleocr-vl.md) |
 | Audio/video transcription, timestamps, subtitles | `nemotron-transcribe` | [Nemotron](references/nemotron-transcribe.md) |
 | Built-in speech, voice design and cloning | `qwen3-tts` | [Qwen3-TTS](references/qwen3-tts.md) |
 | Voice cloning, emotion and speed | `indextts` | [IndexTTS](references/indextts.md) |
