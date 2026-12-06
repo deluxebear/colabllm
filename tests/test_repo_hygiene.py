@@ -257,14 +257,24 @@ class RepoHygieneTest(unittest.TestCase):
         self.assertEqual(nl.SERVICE.env, nl_baseline)
 
     def test_service_default_hostnames_are_short_aliases(self):
-        for name in (
-            "qwen-flash", "deepseek-coder", "nemotron-transcribe",
-            "nemotron-embed", "nemotron-rerank", "nemotron-lightning",
-            "indextts", "qwen3-tts", "drama3", "tangoflux", "minimax-h3-image",
-            "r2-migrate", "firecrawl-local", "oxr", "liteparse", "unlimited-svg", "granite-docling", "paddleocr-vl", "ming-layer", "inkling-2-mini", "qwen4-35b",
-        ):
+        from instance_discovery import discover_service_pairs
+
+        for name in discover_service_pairs(ROOT / "src/colabllm/services"):
             alias = load_service(name).SERVICE.default_hostname
-            self.assertTrue(alias and "." not in alias, (name, alias))
+            if alias is not None:
+                self.assertTrue(alias and "." not in alias, (name, alias))
+
+    def test_repo_lint_passes(self):
+        lint = importlib.util.spec_from_file_location("lint_repo_under_test", ROOT / "tools/lint_repo.py")
+        mod = importlib.util.module_from_spec(lint)
+        lint.loader.exec_module(mod)
+        errors = []
+        mod._check_services(errors)
+        mod._check_templates(errors)
+        mod._check_notebooks(errors)
+        mod._check_web_ui(errors)
+        mod._check_gateway_catalog(errors)
+        self.assertEqual(errors, [], "\n".join(errors))
 
     def test_every_service_is_registered_in_gateway_catalog(self):
         from colabllm.gateway_runtime.catalog import GATEWAY_RUNTIME_SPECS

@@ -288,7 +288,7 @@ def ensure_model_on_ssd(item: dict[str, str], log_cb: Any = None, comfy_dir: Pat
                 "p = Path(hf_hub_download(repo_id=sys.argv[1], filename=sys.argv[2], revision=sys.argv[3], local_dir=stage)); "
                 "shutil.move(str(p), sys.argv[4])"
             )
-            proc = subprocess.run([sys.executable, "-c", code, repo_id, filename, revision, str(dest)], env=dl_env)
+            proc = subprocess.run([sys.executable, "-c", code, repo_id, filename, revision, str(dest)], env=dl_env, timeout=1800)
             if proc.returncode != 0 or not (dest.is_file() and dest.stat().st_size > 0):
                 _cleanup_dl_cache()
                 _emit(f"[workflow-dl] HF Xet subprocess exited with {proc.returncode}; falling back to direct HTTP stream...")

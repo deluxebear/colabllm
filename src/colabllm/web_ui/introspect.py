@@ -216,7 +216,13 @@ def _serialize_action(action: argparse.Action, seen_ids: set[str]) -> dict[str, 
     else:
         kind = "text"
 
-    is_secret = any(f in _SENSITIVE_FLAGS for f in flags) or action.dest in ("hf_token", "api_token", "secret_access_key")
+    _secret_tokens = ("secret", "password", "api-key", "api_key", "api-token", "api_token", "hf-token", "hf_token")
+    is_secret = (
+        any(f in _SENSITIVE_FLAGS for f in flags)
+        or action.dest in ("hf_token", "api_token", "secret_access_key")
+        or any(tok in f.lower() for f in flags for tok in _secret_tokens)
+        or any(tok in action.dest.lower() for tok in _secret_tokens)
+    )
     help_text = ""
     if isinstance(action.help, str):
         # Expand %(default)s safely if present.

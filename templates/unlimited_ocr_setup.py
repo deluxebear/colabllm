@@ -4,24 +4,24 @@ from pathlib import Path
 OCR_WORK = Path('/content/unlimited-ocr')
 OCR_WORK.mkdir(exist_ok=True)
 if not shutil.which('uv'):
-    subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', 'uv'], check=True)
+    subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', 'uv'], check=True, timeout=180)
 OCR_PY = str(OCR_WORK / 'venv/bin/python')
 if not Path(OCR_PY).exists():
-    subprocess.run(['uv', 'venv', '--python', '3.10', str(OCR_WORK / 'venv')], check=True)
+    subprocess.run(['uv', 'venv', '--python', '3.10', str(OCR_WORK / 'venv')], check=True, timeout=120)
 OCR_PACKAGES = ['torch==2.13.0', 'torchvision', 'pillow', 'transformers==4.52.1',
                 'huggingface-hub==0.36.0', 'tokenizers==0.21.4', 'addict==2.4.0',
                 'einops==0.8.2', 'easydict==1.13', 'pymupdf==1.27.2.2', 'requests']
 OCR_MARKER = OCR_WORK / '.installed'
 OCR_SIGNATURE = json.dumps(OCR_PACKAGES)
 if not OCR_MARKER.exists() or OCR_MARKER.read_text() != OCR_SIGNATURE:
-    subprocess.run(['uv', 'pip', 'install', '--python', OCR_PY, *OCR_PACKAGES], check=True)
+    subprocess.run(['uv', 'pip', 'install', '--python', OCR_PY, *OCR_PACKAGES], check=True, timeout=1200)
     OCR_MARKER.write_text(OCR_SIGNATURE)
 OCR_MODEL = OCR_WORK / 'model'
 subprocess.run([OCR_PY, '-c', '''from huggingface_hub import snapshot_download
 snapshot_download('baidu/Unlimited-OCR-2', revision='0480966938291445591f69f08a13b041c073a96a',
                   local_dir='/content/unlimited-ocr/model',
                   ignore_patterns=['assets/*', 'wheel/*', '*.pdf', '*.md'])
-'''], check=True, env={**os.environ, 'HF_XET_CHUNK_CACHE_SIZE_BYTES': '0'})
+'''], check=True, timeout=1800, env={**os.environ, 'HF_XET_CHUNK_CACHE_SIZE_BYTES': '0'})
 shutil.rmtree('/root/.cache/huggingface/xet', ignore_errors=True)
 OCR_POSTPROCESS = OCR_WORK / 'process_unlimitedOCR2.py'
 if not OCR_POSTPROCESS.exists():

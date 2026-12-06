@@ -42,6 +42,8 @@ jobs:
           fi
       - name: Check synchronized runtime guides
         run: python tools/sync_runtime_docs.py --check
+      - name: Lint repository contracts
+        run: python tools/lint_repo.py
       - name: Run local tests without model dependencies
         run: python -m unittest discover -s tests
       - name: Build wheel and source distribution

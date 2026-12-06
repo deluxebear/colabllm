@@ -104,7 +104,7 @@ def main():
 
     def prepare_audio(audio, seconds, target):
         subprocess.run([ffmpeg, '-y', '-loglevel', 'error', '-i', str(audio), '-vn',
-                        '-ac', '1', '-ar', '16000', '-af', 'apad', '-t', str(seconds), str(target)], check=True)
+                        '-ac', '1', '-ar', '16000', '-af', 'apad', '-t', str(seconds), str(target)], check=True, timeout=120)
         waveform, sr = sf.read(target, dtype='float32')
         if not np.isfinite(waveform).all() or np.max(np.abs(waveform)) < 1e-5:
             raise ValueError('音频为空或静音，请上传清晰人声')
@@ -146,7 +146,7 @@ def main():
                 if auto_duration:
                     source=temp/'source.wav'
                     subprocess.run([ffmpeg,'-y','-loglevel','error','-i',str(audio),
-                                    '-vn','-ac','1','-ar','16000',str(source)],check=True)
+                                    '-vn','-ac','1','-ar','16000',str(source)],check=True,timeout=120)
                     audio_seconds=sf.info(source).duration
                 parts,target_frames,duration=plan_segments(audio_seconds,frames,segments,auto_duration)
                 segments=len(parts)
@@ -207,7 +207,7 @@ def main():
                 path=destination/(job_id+'.mp4')
                 subprocess.run([ffmpeg,'-y','-loglevel','error','-f','concat','-safe','0','-i',str(listing),
                                 '-i',str(temp/'speech.wav'),'-map','0:v:0','-map','1:a:0',
-                                '-c:v','copy','-c:a','aac','-t',str(duration),str(path)],check=True)
+                                '-c:v','copy','-c:a','aac','-t',str(duration),str(path)],check=True,timeout=300)
                 import av
                 with av.open(str(path)) as media:
                     width,height=media.streams.video[0].width,media.streams.video[0].height

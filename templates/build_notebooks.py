@@ -638,7 +638,7 @@ def notebook(title, intro, cfg, setup, service, keepalive=None, extra_after_tunn
                 "Run it with the service script (`colabllm <name> up`), which creates the Colab session, "
                 "mounts Drive with `colab dfs`, optionally creates a named Cloudflare tunnel, and injects "
                 "`CT_*` settings. Cell order is the standard contract -- see "
-                "`.agents/skills/colab-llm-service/SKILL.md`."),
+                "`templates/build_notebooks.py`."),
              code(CONFIG % cfg), code(setup), code(service), code(auth_cell if auth_cell is not None else CADDY), code(TUNNEL)]
     if extra_after_tunnel:
         cells.append(code(extra_after_tunnel))

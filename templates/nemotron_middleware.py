@@ -110,7 +110,7 @@ def _ensure_ytdlp() -> str:
     ):
         if cand and os.path.isfile(cand):
             return cand
-    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-U", "yt-dlp"], check=True)
+    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-U", "yt-dlp"], check=True, timeout=300)
     return shutil.which("yt-dlp") or "yt-dlp"
 
 

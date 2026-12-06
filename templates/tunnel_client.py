@@ -284,7 +284,7 @@ def run_tunnel(ctx):
         frpc_name = f"frpc-{os.environ['CT_FRP_VERSION']}"
         frpc_dest = (bin_dir / frpc_name) if bin_dir_explicit else ((work / frpc_name) if (work / frpc_name).exists() else (bin_dir / frpc_name))
         binary=install_frpc(frpc_dest, os.environ['CT_FRP_VERSION'], cache_dir=cache_dir or None)
-        result=subprocess.run([binary,'verify','-c',str(config_path)],capture_output=True)
+        result=subprocess.run([binary,'verify','-c',str(config_path)],capture_output=True,timeout=30)
         if result.returncode:
             raise RuntimeError('FRP client configuration validation failed')
         def start():

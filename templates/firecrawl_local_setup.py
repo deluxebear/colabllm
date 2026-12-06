@@ -422,7 +422,7 @@ def ensure_binary(
 def ensure_nonroot_user(username: str = "firecrawl", work_dir: Path | str = "/content/firecrawl-local") -> dict[str, str]:
     """Ensure an unprivileged user exists for running firecrawl-local + sandboxed Chrome."""
     work_path = Path(work_dir)
-    if subprocess.run(["id", "-u", username], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0:
+    if subprocess.run(["id", "-u", username], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15).returncode != 0:
         subprocess.run(["useradd", "-m", "-s", "/bin/bash", username], check=True, timeout=30)
 
     home_dir = work_path / "home"
