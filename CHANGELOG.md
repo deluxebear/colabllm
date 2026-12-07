@@ -4,6 +4,22 @@
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-07
+
+### 新增
+
+- **PaddleOCR-VL 1.8 文档解析运行时与 Survey Desk Web UI（`paddleocr-vl`）**：默认 **L4**（兼容 T4 / A100 / H100 / G4），Caddy Basic Auth / Bearer 认证，运行 `PaddlePaddle/PaddleOCR-VL-1.8`（`PP-DocLayoutV4` 版面分析 + `PaddleOCR-VL-1.8-0.9B` via `vllm==0.34.0`），提供 Survey Desk 交互式 Web UI、多页跨页表格合并与标题层级重组、`parse`/`models`/`history`/`ls-drive` CLI 与 OpenAI `/v1/models`、`/v1/chat/completions` 接口，并接入 `colabllm gateway` 与 `colabllm web`。
+- **Qwen4-35B-A3B 1M 原生上下文推理运行时（`qwen4-35b`）**：默认 **G4**（兼容 H100 / A100 / L4 / T4），通过 `llama-server --api-key-file` 部署 `Qwen/Qwen4-35B-A3B`（20B N-gram PLE 词表常驻主机 DDR5 内存、QSA MTP 推测解码、BF16 视觉编码器与原生 1M 上下文），包含 `orcarouter` 预设与 A100 显存/OOM 预热加固。
+- **Ming-Image-0.2-Design-Layer 图层拆解与 PSD 导出工作室（`ming-layer`）**：默认 **G4**（兼容 H100 / A100），通过 Caddy Basic Auth / Bearer 认证运行 `inclusionAI/Ming-Image-0.2-Design-Layer`（`vllm==0.34.0` + `vllm-omni==0.34.0`），提供通用设计拆层、2D 角色绑定拆层、框选目标提取 Web Studio、PSD 导出 API 及 CLI。
+- **Inkling-2-Mini 1M 上下文 Looped MoE 运行时（`inkling-2-mini`）**：默认 **G4**（兼容 H100 / A100 / L4 / T4），部署 `huihui-ai/Huihui-Inkling-2-Mini-abliterated-GGUF`（Looped MoE + DSpark 推测草稿侧车 + BF16 视觉投影器 + 原生 1M 上下文）。
+- **仓库契约自动化检查（`tools/lint_repo.py`）**：将服务端口/鉴权/短域名/幂等性、模板标准库导入与超时参数、Web UI CSP/安全边界、Notebook 缓存路径及网关目录约束纳入 CI（`.github/workflows/ci.yml`）与 `tests/test_repo_hygiene.py`。
+
+### 改进与修复
+
+- **网关前缀路由与 Drive 隔离头前置校验**：重构 `colabllm gateway` 前缀路由分发（`resolve_prefixed_replica`）与前置 `X-Save-Drive` / `X-Drive-Only` 拦截，覆盖所有 `/r/<runtime>/v1/*` 只读前缀路由，并在 `tests/test_gateway.py` 补充全量契约测试。
+- **敏感参数自动脱敏与模板超时加固**：`colabllm web` Schema 自省自动按参数名与目标字段识别密钥并脱敏（`secret=True`）；补齐 `templates/` 下 `subprocess.run` 缺失的有限 `timeout=`；精简过时仓库内部维护者文档为 `AGENTS.md` + 自动化校验。
+- **修复 `firecrawl-local`、`frpc` 标记清理与 Web UI 剪贴板复制**：修复 `firecrawl_local_setup.py` sparse-checkout 缺失 `crates/firecrawl-core`、修复 `frpc` 进程标记清理，并使模态框内复制按钮在所有浏览器与局域网 HTTP 环境下可靠生效。
+
 ## [1.5.0] - 2026-12-02
 
 ### 新增
