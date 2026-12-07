@@ -423,6 +423,23 @@ class GatewayRequestHandler(http.server.BaseHTTPRequestHandler):
                     anth_type="permission_error",
                 )
 
+            # Block Drive headers early across all routed endpoints (both /r/... and /v1/*).
+            if self.headers.get("X-Save-Drive") or self.headers.get("X-Drive-Only"):
+                raise GatewayError(
+                    403,
+                    "网关禁止携带 X-Save-Drive 或 X-Drive-Only 请求头",
+                    oai_type="permission_error",
+                    oai_code="drive_header_blocked",
+                    anth_type="permission_error",
+                    error_class="drive_header_blocked",
+                )
+
+            all_prefixed_routes = {
+                route
+                for spec_item in self.server.router.specs.values()
+                for route in spec_item.prefixed_only_routes
+            }
+
             pref_match = PREFIXED_ROUTE_RE.match(clean_path)
             if pref_match:
                 svc_part, subpath = pref_match.group(1), (pref_match.group(2) or "/")
@@ -434,7 +451,7 @@ class GatewayRequestHandler(http.server.BaseHTTPRequestHandler):
                         oai_code="policy_blocked",
                         anth_type="permission_error",
                     )
-                if method in ("POST", "DELETE") and (
+                if method in ("POST", "PUT", "PATCH", "DELETE") and (
                     subpath == "/v1/audio/voices" or subpath.startswith("/v1/audio/voices/")
                 ):
                     raise GatewayError(
@@ -443,7 +460,7 @@ class GatewayRequestHandler(http.server.BaseHTTPRequestHandler):
                         oai_type="permission_error",
                         oai_code="policy_blocked",
                     )
-                if method == "GET" and subpath == "/v1/audio/voices":
+                if (method, subpath) in all_prefixed_routes:
                     if ":" in svc_part:
                         svc, _, inst_raw = svc_part.partition(":")
                         if not inst_raw or (inst_raw != "default" and not INSTANCE_ID_RE.fullmatch(inst_raw)):
@@ -462,29 +479,36 @@ class GatewayRequestHandler(http.server.BaseHTTPRequestHandler):
                             f"运行时 {svc!r} 未注册或未开启网关暴露",
                             oai_code="service_unregistered",
                         )
-                    if ("GET", "/v1/audio/voices") not in spec.prefixed_only_routes:
+                    if (method, subpath) not in spec.prefixed_only_routes:
                         raise GatewayError(
                             403,
-                            f"运行时 {svc!r} 未开放音色查询前缀路由",
+                            f"运行时 {svc!r} 未开放前缀路由 {subpath}",
                             oai_type="permission_error",
                             oai_code="route_forbidden",
                         )
-                    ctx.normalized_v1_path = "/v1/audio/voices"
-                    rep = self.server.router.resolve_prefixed_voice_replica(svc, pinned_inst)
+                    ctx.normalized_v1_path = subpath
+                    rep = self.server.router.resolve_prefixed_replica(svc, pinned_inst)
                     status_out, ttfb_ms, err_class = self._forward_simple_get(
                         ctx=ctx,
                         rep=rep,
-                        upstream_path="/v1/audio/voices",
+                        upstream_path=subpath,
                     )
                     return
+                if any(subpath == p for _, p in all_prefixed_routes):
+                    raise GatewayError(
+                        403,
+                        f"网关禁止对前缀路由 {subpath} 执行 {method} 操作",
+                        oai_type="permission_error",
+                        oai_code="policy_blocked",
+                    )
                 raise GatewayError(
                     404,
-                    f"网关不支持路径 {clean_path!r}（仅支持 /r/<tts>/v1/audio/voices 只读音色查询）",
+                    f"网关不支持路径 {clean_path!r}（仅支持已声明的 /r/<runtime>/v1/* 只读前缀路由）",
                     oai_type="not_found_error",
                     oai_code="not_found",
                 )
 
-            if method in ("POST", "DELETE") and (
+            if method in ("POST", "PUT", "PATCH", "DELETE") and (
                 clean_path == "/v1/audio/voices" or clean_path.startswith("/v1/audio/voices/")
             ):
                 raise GatewayError(
@@ -494,10 +518,10 @@ class GatewayRequestHandler(http.server.BaseHTTPRequestHandler):
                     oai_code="policy_blocked",
                 )
 
-            if method == "GET" and clean_path == "/v1/audio/voices":
+            if (method, clean_path) in all_prefixed_routes:
                 raise GatewayError(
                     404,
-                    "请通过 /r/<runtime>[:<inst>]/v1/audio/voices 查询对应运行时的音色列表",
+                    f"请通过 /r/<runtime>[:<inst>]{clean_path} 查询对应运行时的只读元数据",
                     oai_type="not_found_error",
                     oai_code="not_found",
                 )
@@ -533,17 +557,6 @@ class GatewayRequestHandler(http.server.BaseHTTPRequestHandler):
                     oai_type="not_found_error",
                     oai_code="not_found",
                     anth_type="not_found_error",
-                )
-
-            # Check sensitive Drive headers before reading body as well (prevents 100 Continue on blocked header)
-            if self.headers.get("X-Save-Drive") or self.headers.get("X-Drive-Only"):
-                raise GatewayError(
-                    403,
-                    "网关禁止携带 X-Save-Drive 或 X-Drive-Only 请求头",
-                    oai_type="permission_error",
-                    oai_code="drive_header_blocked",
-                    anth_type="permission_error",
-                    error_class="drive_header_blocked",
                 )
 
             # Step 5: Bounded request read & parse

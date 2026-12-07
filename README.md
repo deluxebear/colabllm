@@ -688,7 +688,7 @@ colabllm ollama down --delete-tunnel
 
 ## Kaggle 运行时使用说明 (`colabllm kaggle`)
 
-Kaggle 运行时统一放在 `colabllm kaggle <short_name> <命令>` 子命令命名空间下，与 Colab 共享同一套全局域名（`tunnel-config` / `frp-config`）、本地 `MuxDaemon` 单进程 WebSocket 保活架构，以及 `colabllm web` / `colabllm doctor` 管理面板。详细设计见 [Kaggle 运行时架构设计](https://github.com/deluxebear/colabllm/blob/master/docs/designs/kaggle-runtime.md)，当前随包提供的 `web-probe` 用法见 [Kaggle 探针指南](https://github.com/deluxebear/colabllm/blob/master/docs/kaggle-web-probe.md)。
+Kaggle 运行时统一放在 `colabllm kaggle <short_name> <命令>` 子命令命名空间下，与 Colab 共享同一套全局域名（`tunnel-config` / `frp-config`）、本地 `MuxDaemon` 单进程 WebSocket 保活架构，以及 `colabllm web` / `colabllm doctor` 管理面板。当前随包提供的 `web-probe` 用法见 [Kaggle 探针指南](https://github.com/deluxebear/colabllm/blob/master/docs/kaggle-web-probe.md)。
 
 ### 1. 常用生命周期与内核重启
 
@@ -778,9 +778,9 @@ colabllm kaggle <short_name> down --all
 4. 先运行 `colabllm <name> up --dry-run` 检查执行计划，再正式运行 `up`。
 5. 同一变更中更新 `docs/<name>.md`，运行 `python tools/sync_runtime_docs.py` 生成对应的技能参考文档，并更新 `skills/colabllm/SKILL.md` 的运行时索引，覆盖启动、调用、输入输出、认证和任务恢复。新增、删除运行时或修改命令行为都需要同步维护用户技能。
 6. 核对技能示例与实际 CLI 参数一致，构建分发包，并用 `tools/check_distribution.py` 验证安装、运行时发现和完整技能导出；新增文件类型时同步调整打包规则。运行时及其用户技能均可从安装包使用后，才算完成新增流程。
-7. 若新增 Kaggle 运行时，配对脚本与 Notebook 置于 `src/colabllm/kaggle_services/<short_name>.{py,ipynb}`，文档置于 `docs/kaggle-<short_name>.md`，并遵循 `runtime_core.KAGGLE_NAMESPACE` 与双区存储规范（详见[Kaggle 运行时架构设计](https://github.com/deluxebear/colabllm/blob/master/docs/designs/kaggle-runtime.md)）。
+7. 若新增 Kaggle 运行时，配对脚本与 Notebook 置于 `src/colabllm/kaggle_services/<short_name>.{py,ipynb}`，文档置于 `docs/kaggle-<short_name>.md`，并遵循 [`runtime_core.py`](https://github.com/deluxebear/colabllm/blob/master/src/colabllm/lib/runtime_core.py) 与双区存储规范。
 
-详细规范与排错指南见 [`.agents/skills/colab-llm-service/SKILL.md`](https://github.com/deluxebear/colabllm/blob/master/.agents/skills/colab-llm-service/SKILL.md)。
+仓库维护者规则与验证命令见 [`AGENTS.md`](https://github.com/deluxebear/colabllm/blob/master/AGENTS.md)，服务/模板/网关契约由 [`tools/lint_repo.py`](https://github.com/deluxebear/colabllm/blob/master/tools/lint_repo.py) 与 `tests/` 自动校验。
 
 ## 修改 notebook
 

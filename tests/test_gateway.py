@@ -1482,6 +1482,45 @@ class GatewayMultiProviderTests(GatewayTestMixin, unittest.TestCase):
             self.assertEqual(c_503, 503)
             self.assertIn("colabllm kaggle mock-llm status", json.loads(raw_503)["error"]["message"])
 
+    def test_all_prefixed_only_routes_enforce_isolation_and_drive_headers(self):
+        prefixed_targets = [
+            (svc, method, path)
+            for svc, spec in GATEWAY_RUNTIME_SPECS.items()
+            if spec.gateway_enabled
+            for method, path in spec.prefixed_only_routes
+        ]
+        self.assertTrue(prefixed_targets)
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            _, mock_url = self.start_mock(
+                lambda rec: (
+                    (200, {"Content-Type": "application/json"}, json.dumps({"object": "list", "data": [{"id": "m1"}]}).encode())
+                    if rec["path"] == "/v1/models"
+                    else (200, {"Content-Type": "application/json"}, json.dumps({"ok": True, "path": rec["path"]}).encode())
+                )
+            )
+            for svc, _, _ in prefixed_targets:
+                self.write_instance(home, svc, url=mock_url)
+            _, port, token = self.start_gateway(home)
+            auth_h = {"Authorization": f"Bearer {token}"}
+            for svc, method, path in prefixed_targets:
+                with self.subTest(svc=svc, method=method, path=path):
+                    code_ok, _, _ = self.http_req(port, method, f"/r/{svc}{path}", headers=auth_h)
+                    self.assertEqual(code_ok, 200)
+                    for hdr in ("X-Save-Drive", "X-Drive-Only"):
+                        code_hdr, _, raw_hdr = self.http_req(
+                            port, method, f"/r/{svc}{path}", headers={**auth_h, hdr: "1"}
+                        )
+                        self.assertEqual(code_hdr, 403)
+                        self.assertEqual(json.loads(raw_hdr)["error"]["code"], "drive_header_blocked")
+                    code_root, _, _ = self.http_req(port, method, path, headers=auth_h)
+                    self.assertEqual(code_root, 404)
+                    for bad_m in ("POST", "PUT", "PATCH", "DELETE"):
+                        code_bad, _, _ = self.http_req(
+                            port, bad_m, f"/r/{svc}{path}", headers={**auth_h, "Content-Type": "application/json"}, body=b"{}"
+                        )
+                        self.assertIn(code_bad, (403, 404))
+
 
 if __name__ == "__main__":
     unittest.main()

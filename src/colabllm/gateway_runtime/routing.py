@@ -554,8 +554,8 @@ class GatewayRouter:
             anth_type="not_found_error",
         )
 
-    def resolve_prefixed_voice_replica(self, service: str, pinned_instance: str | None) -> ReplicaRuntime:
-        """Select READY TTS replica for prefix-only GET /r/<runtime>[:<inst>]/v1/audio/voices."""
+    def resolve_prefixed_replica(self, service: str, pinned_instance: str | None) -> ReplicaRuntime:
+        """Select READY replica for prefix-only GET /r/<runtime>[:<inst>]/... routes."""
         all_reps = self.scan_replicas(service)
         if pinned_instance is not None:
             matched = [r for r in all_reps if r.instance == pinned_instance]

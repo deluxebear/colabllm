@@ -298,6 +298,11 @@ def _check_gateway_catalog(errors: list[str]) -> None:
         if ("POST", "/v1/audio/transcriptions") in routes or ("POST", "/v1/audio/translations") in routes:
             if not spec.check_file_on_asr_api:
                 errors.append(f"gateway catalog {name!r}: ASR runtime must set check_file_on_asr_api=True")
+        for pm, pp in spec.prefixed_only_routes:
+            if pm != "GET":
+                errors.append(f"gateway catalog {name!r}: prefixed_only_routes must be read-only GET, got {(pm, pp)!r}")
+            if (pm, pp) in routes or any(pm == am and pp.startswith(ap) for am, ap in spec.allowed_v1_prefixes):
+                errors.append(f"gateway catalog {name!r}: prefixed_only_routes {(pm, pp)!r} overlaps allowed_v1_routes/prefixes")
 
 
 def main() -> int:
